@@ -29,4 +29,22 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions) {
         // L'API répond toujours en JSON (401, 404, 422…), même sans en-tête Accept.
         $exceptions->shouldRenderJsonWhen(fn (Request $request) => $request->is('api', 'api/*') || $request->expectsJson());
+
+        // Envoi plus gros que la limite de PHP (post_max_size, 40 Mo sous XAMPP par défaut) : PHP rejette
+        // tout le formulaire avant Laravel et l'utilisateur recevait « POST data is too large » en anglais.
+        $exceptions->render(function (\Illuminate\Http\Exceptions\PostTooLargeException $e, Request $request) {
+            $limit = \Illuminate\Http\UploadedFile::getMaxFilesize();
+            $postLimit = (function (string $v): int {
+                $n = (int) $v;
+
+                return match (strtolower(substr(trim($v), -1))) {
+                    'g' => $n * 1024 ** 3, 'm' => $n * 1024 ** 2, 'k' => $n * 1024, default => $n,
+                };
+            })((string) ini_get('post_max_size'));
+            $max = (int) floor(min($limit ?: PHP_INT_MAX, $postLimit ?: PHP_INT_MAX) / 1024 / 1024);
+
+            return response()->json([
+                'message' => "Le fichier envoyé est trop volumineux : le serveur accepte au maximum {$max} Mo par envoi.",
+            ], 413);
+        });
     })->create();
