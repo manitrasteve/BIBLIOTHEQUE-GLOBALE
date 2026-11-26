@@ -9,6 +9,7 @@ use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /**
@@ -79,7 +80,8 @@ class AssistantTools
         $documentFilters = [
             'titre' => $string('Titre ou partie du titre du document.'),
             'type' => $string('Type du document (ex. livre, mémoire, thèse, rapport).'),
-            'categorie' => $string('Catégorie / domaine (ex. Informatique, Droit).'),
+            'categorie' => $string('Catégorie / domaine exact, seulement si l\'utilisateur nomme une catégorie (ex. Informatique, Droit).'),
+            'sujet' => $string('Sujet, thème ou mot-clé (ex. « réseaux », « Python », « comptabilité ») : cherché à la fois dans le titre, le sous-titre, le résumé, les mots-clés, la catégorie et les auteurs. À préférer pour « avons-nous des livres sur / de … ».'),
         ] + $library;
         $actions = $this->allowedActions();
 
@@ -96,7 +98,7 @@ class AssistantTools
             ],
             [
                 'name' => 'rechercher_documents',
-                'description' => 'Recherche des documents (titre, type, catégorie, statut, auteur, date d\'ajout) et renvoie leur liste avec qui les a ajoutés et quand.',
+                'description' => 'Recherche dans le fonds réel (base de données et stockage des fichiers) des livres et documents par titre, sujet, type, catégorie, statut, auteur ou date d\'ajout. À utiliser pour « avons-nous / est-ce qu\'on a / existe-t-il un livre… ». Renvoie la liste avec le statut, la présence du fichier dans le stockage, qui les a ajoutés et quand.',
                 'parameters' => ['type' => 'OBJECT', 'properties' => $documentFilters + ['auteur' => $string('Nom d\'un auteur du document.'), 'statut' => $enum('Statut du document.', self::STATUSES)] + $dates],
             ],
             [
@@ -152,6 +154,13 @@ class AssistantTools
                 'description' => 'À utiliser UNIQUEMENT pour une salutation, un remerciement ou une question sur ce que l\'assistant sait faire. Interdit dès que la question porte sur des documents, bibliothèques, actions ou utilisateurs.',
                 'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Pourquoi aucune donnée n\'est nécessaire.')]],
             ],
+            [
+                'name' => 'question_hors_domaine',
+                'description' => $this->scope->isAdmin()
+                    ? 'À utiliser pour TOUTE question sans rapport avec l\'administration de la bibliothèque : culture générale, cours, devoirs, programmation, actualité, santé, météo, conseils personnels, rédaction de textes, résumé ou contenu d\'un livre… Cet assistant ne répond qu\'aux questions sur les actions, l\'historique et les mouvements de la bibliothèque.'
+                    : 'À utiliser pour TOUTE question sans rapport avec le travail de bibliothécaire : culture générale, cours, devoirs, programmation, actualité, santé, météo, conseils personnels, rédaction de textes, résumé ou contenu d\'un livre… Cet assistant ne répond qu\'aux questions sur la gestion des livres et documents et l\'historique du travail de gestion.',
+                'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Pourquoi la question sort du domaine.')]],
+            ],
         ];
     }
 
@@ -171,6 +180,7 @@ class AssistantTools
                 'mon_historique' => $this->monHistorique($args),
                 'rechercher_activite_membres' => $this->rechercherActiviteMembres($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
+                'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
                 default => ['erreur' => "Outil inconnu : {$name}."],
             };
         } catch (InvalidToolArguments $e) {
@@ -290,6 +300,8 @@ class AssistantTools
                 'ajoute_par' => $d->creator?->name,
                 'ajoute_le' => $this->local($d->created_at),
                 'publie_le' => $d->published_at ? $this->local($d->published_at) : null,
+                // Vérifié dans le stockage réel : un document peut exister en base sans son fichier.
+                'fichier_disponible' => $d->file_path ? Storage::disk('local')->exists($d->file_path) : false,
             ])->all(),
             'filtres' => $filters,
             'perimetre' => $this->perimeter($ids),
@@ -498,12 +510,20 @@ class AssistantTools
     {
         return [
             'info' => "Aucune donnée n'a été consultée. Réponds seulement à une salutation ou présente ce que tu sais faire ; toute question sur les données doit passer par un outil.",
-            'capacites' => [
+            'domaine' => $this->scope->isAdmin()
+                ? "Administration de la bibliothèque : toutes les actions, l'historique et les mouvements."
+                : 'Travail de bibliothécaire : gestion des livres et documents, historique du travail de gestion.',
+            'capacites' => $this->scope->isAdmin() ? [
                 'compter et répartir les documents', 'rechercher des documents', "consulter l'historique d'un document",
-                'rechercher les actions de gestion (documents, bibliothèques, comptes)', 'lister les bibliothèques',
-                'lister les bibliothécaires (nombre, noms, date de création des comptes)',
+                'rechercher toutes les actions de gestion (documents, bibliothèques, comptes, permissions, corbeille) et qui les a faites',
+                'lister les bibliothèques', 'lister les bibliothécaires (nombre, noms, date de création des comptes)',
+                'consulter les mouvements des membres : consultations, connexions, questions IA, recherches, favoris',
                 'consulter votre propre historique (tout, aujourd\'hui ou une date)',
-                ...($this->scope->isAdmin() ? ['consulter les mouvements des membres : consultations, connexions, questions IA, recherches, favoris'] : []),
+            ] : [
+                'compter et répartir les livres et documents (par statut, type, catégorie)', 'rechercher un livre ou un document',
+                "consulter l'historique d'un livre (ajout, modification, publication, archivage, suppression, restauration)",
+                'retrouver le travail de gestion effectué (qui a fait quoi, quand)',
+                'consulter votre propre historique de travail (tout, aujourd\'hui ou une date)',
             ],
         ];
     }
@@ -660,8 +680,21 @@ class AssistantTools
             $applied['titre'] = $title;
         }
         if ($type = $this->text($args, 'type')) {
-            $query->where('documents.type', 'like', "%{$type}%");
+            // « livres », « mémoires », « thèses » : le pluriel ne doit pas empêcher de trouver « Livre ».
+            $singular = mb_strlen($type) > 3 ? preg_replace('/[sx]$/u', '', $type) : $type;
+            $query->where('documents.type', 'like', "%{$singular}%");
             $applied['type'] = $type;
+        }
+        if ($subject = $this->text($args, 'sujet')) {
+            $like = "%{$subject}%";
+            $query->where(fn ($q) => $q
+                ->where('documents.title', 'like', $like)
+                ->orWhere('documents.subtitle', 'like', $like)
+                ->orWhere('documents.abstract', 'like', $like)
+                ->orWhere('documents.keywords', 'like', $like)
+                ->orWhereHas('category', fn ($c) => $c->where('name', 'like', $like))
+                ->orWhereHas('authors', fn ($a) => $a->where('name', 'like', $like)));
+            $applied['sujet'] = $subject;
         }
         if ($category = $this->text($args, 'categorie')) {
             $query->whereHas('category', fn ($q) => $q->where('name', 'like', "%{$category}%"));

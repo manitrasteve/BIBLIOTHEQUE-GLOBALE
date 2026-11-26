@@ -10,6 +10,7 @@ use App\Services\ActivityLogService;
 use App\Services\Assistant\AssistantAccessException;
 use App\Services\Assistant\AssistantScope;
 use App\Services\Assistant\AssistantTools;
+use Illuminate\Support\Facades\Storage;
 
 function toolsWorld(): object
 {
@@ -259,7 +260,7 @@ test('les déclarations d\'outils : le bibliothécaire a désormais le même pé
     $adminNames = collect(toolsFor($w->admin)->declarations())->pluck('name')->all();
     $librarianDeclarations = collect(toolsFor($w->librarianA)->declarations());
 
-    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'aucune_donnee_necessaire']);
+    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'aucune_donnee_necessaire', 'question_hors_domaine']);
     expect(json_encode(toolsFor($w->admin)->declarations()))->toContain('"bibliotheque"')->toContain('permissions_modifiees');
     // Le bibliothécaire a désormais aussi le paramètre « bibliotheque » (compte global)...
     expect(json_encode($librarianDeclarations->all()))->toContain('"bibliotheque"')
@@ -306,4 +307,22 @@ test('l\'administrateur consulte les mouvements des membres ; le bibliothécaire
     $guard = toolsFor($w->librarianA)->run('rechercher_activite_membres', []);
     expect($guard)->toHaveKey('hors_perimetre')
         ->and($guard['hors_perimetre'])->toBeTrue();
+});
+
+test('« avons-nous des livres … ? » : recherche par sujet dans le fonds, pluriel accepté, fichier vérifié dans le stockage', function () {
+    Storage::fake('local');
+    $w = toolsWorld();
+    $w->algo->update(['file_path' => 'documents/algo.pdf']);
+    Storage::disk('local')->put('documents/algo.pdf', 'pdf');
+
+    // Sujet : trouvé via la catégorie « Informatique », sans connaître le titre ; « livres » au pluriel.
+    $result = toolsFor($w->librarianA)->run('rechercher_documents', ['sujet' => 'informatique', 'type' => 'livres']);
+    expect($result['trouve'])->toBeTrue()->and($result['total'])->toBe(2)
+        ->and(collect($result['documents'])->pluck('titre')->sort()->values()->all())->toBe(['Algorithmique avancée', 'Structures de données'])
+        ->and(collect($result['documents'])->firstWhere('titre', 'Algorithmique avancée')['fichier_disponible'])->toBeTrue()
+        ->and(collect($result['documents'])->firstWhere('titre', 'Structures de données')['fichier_disponible'])->toBeFalse();
+
+    // Sujet absent du fonds : réponse « non trouvé », jamais inventée.
+    $none = toolsFor($w->admin)->run('rechercher_documents', ['sujet' => 'astronomie']);
+    expect($none['trouve'])->toBeFalse()->and($none['total'])->toBe(0);
 });

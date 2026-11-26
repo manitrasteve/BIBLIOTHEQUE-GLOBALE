@@ -10,6 +10,8 @@ const EXAMPLES = [
     "Quels documents ont été archivés aujourd'hui ?",
     "Quelle bibliothèque a été créée récemment ?",
     "Quelles actions les bibliothécaires ont-ils effectuées aujourd'hui ?",
+    "Qui a consulté des documents aujourd'hui ?",
+    "Combien de connexions cette semaine ?",
 ];
 
 export default function AdminAssistantPage() {
@@ -21,7 +23,7 @@ export default function AdminAssistantPage() {
                     Assistant IA de gestion
                 </h2>
                 <p className="mt-1 text-sm text-ink-soft">
-                    Interrogez l'assistant sur les documents, les bibliothèques, les comptes et l'historique des actions. Les réponses proviennent des données réelles de la plateforme.
+                    Assistant de l'administration : toutes les actions, l'historique et les mouvements de la bibliothèque (documents, bibliothèques, comptes, activité des membres). Il ne répond pas aux questions hors de ce domaine. Les réponses proviennent des données réelles de la plateforme.
                 </p>
             </div>
 

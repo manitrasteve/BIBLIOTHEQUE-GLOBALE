@@ -294,6 +294,11 @@ public function batchEmbed(array $texts): array
             ],
         ];
 
+        // Longueur maximale de la réponse (assistants de gestion : réponses concises, donc plus rapides).
+        if (!empty($options['max_tokens'])) {
+            $payload['generationConfig']['maxOutputTokens'] = (int) $options['max_tokens'];
+        }
+
         // Réponse structurée (ex. questions de révision) : JSON valide garanti par l'API.
         if (!empty($options['json'])) {
             $payload['generationConfig']['responseMimeType'] = 'application/json';

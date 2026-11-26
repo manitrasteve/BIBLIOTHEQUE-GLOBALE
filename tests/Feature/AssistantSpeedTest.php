@@ -112,3 +112,40 @@ test('les modèles de secours sont essayés tant que l\'échéance le permet', f
 
     expect($result['text'])->toBe('Bonjour !')->and($result['model'])->toBe('m-secours');
 });
+
+test('une question hors domaine est refusée tout de suite, sans second appel à Gemini', function () {
+    $admin = speedAdmin();
+    $librarian = User::factory()->create(['role' => 'bibliothecaire', 'is_active' => true]);
+
+    Http::fake(['*:generateContent*' => Http::response(speedCall('question_hors_domaine', ['motif' => 'culture générale']))]);
+
+    Sanctum::actingAs($admin);
+    $body = $this->post('/api/assistant/admin/stream', ['question' => 'Quelle est la capitale du Japon ?'])->assertOk()->streamedContent();
+    expect($body)->toContain("assistant de l'administration")->not->toContain('Tokyo')
+        ->and(Http::recorded())->toHaveCount(1);
+
+    Sanctum::actingAs($librarian);
+    $json = $this->postJson('/api/assistant/librarian', ['question' => 'Écris-moi un poème'])->assertOk()->json();
+    expect($json['answer'])->toContain('assistant du bibliothécaire')
+        ->and($json['sources'])->toBe([])
+        ->and(Http::recorded())->toHaveCount(2);
+});
+
+test('chaque assistant reçoit les consignes de son propre domaine', function () {
+    $admin = speedAdmin();
+    $librarian = User::factory()->create(['role' => 'bibliothecaire', 'is_active' => true]);
+    Http::fake(['*:generateContent*' => Http::response(speedCall('question_hors_domaine'))]);
+
+    Sanctum::actingAs($admin);
+    $this->postJson('/api/assistant/admin', ['question' => 'Bonjour'])->assertOk();
+    Sanctum::actingAs($librarian);
+    $this->postJson('/api/assistant/librarian', ['question' => 'Bonjour'])->assertOk();
+
+    $adminSystem = Http::recorded()[0][0]->data()['systemInstruction']['parts'][0]['text'];
+    $librarianSystem = Http::recorded()[1][0]->data()['systemInstruction']['parts'][0]['text'];
+
+    expect($adminSystem)->toContain("l'administration de la bibliothèque")->toContain('mouvements des membres')
+        ->and($librarianSystem)->toContain('le travail de bibliothécaire')->toContain('gestion des livres')
+        ->and($librarianSystem)->not->toContain('rechercher_activite_membres')
+        ->and(Http::recorded()[0][0]->data()['generationConfig']['maxOutputTokens'])->toBe(2048);
+});

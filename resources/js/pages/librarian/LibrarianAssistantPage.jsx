@@ -7,7 +7,7 @@ const EXAMPLES = [
     "Combien de documents avons-nous ?",
     "Combien de documents sont en brouillon ?",
     "Quels documents ont été archivés aujourd'hui ?",
-    "Combien de bibliothécaires y a-t-il au total ?",
+    "Quel est l'historique du livre Algorithmique ?",
     "Quel est mon historique complet ?",
     "Quelles actions ai-je effectuées aujourd'hui ?",
     "Qui a modifié le dernier document publié ?",
@@ -23,7 +23,7 @@ export default function LibrarianAssistantPage() {
                     Assistant IA de gestion
                 </h2>
                 <p className="mt-1 text-sm text-ink-soft">
-                    Interrogez l'assistant sur les documents, les bibliothèques et l'historique des actions. Les réponses proviennent des données réelles de la plateforme.
+                    Assistant spécialisé dans votre travail de bibliothécaire : gestion des livres et documents, et historique du travail de gestion. Il ne répond pas aux questions hors de ce domaine. Les réponses proviennent des données réelles de la plateforme.
                 </p>
             </div>
 
