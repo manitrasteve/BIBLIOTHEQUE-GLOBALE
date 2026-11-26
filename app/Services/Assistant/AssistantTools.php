@@ -6,6 +6,7 @@ use App\Models\ActivityLog;
 use App\Models\Document;
 use App\Models\Library;
 use App\Models\User;
+use App\Support\Like;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Log;
@@ -268,7 +269,7 @@ class AssistantTools
         $filters = $this->applyDocumentFilters($query, $args, true);
 
         if ($author = $this->text($args, 'auteur')) {
-            $query->whereHas('authors', fn ($q) => $q->where('name', 'like', "%{$author}%"));
+            $query->whereHas('authors', fn ($q) => $q->where('name', 'like', Like::contains($author)));
             $filters['auteur'] = $author;
         }
         if ($range = $this->dateRange($args)) {
@@ -327,7 +328,7 @@ class AssistantTools
         $name = $this->text($args, 'nom');
 
         if ($this->scope->isGlobal()) {
-            $query = Library::query()->when($name, fn ($q) => $q->where('name', 'like', "%{$name}%"));
+            $query = Library::query()->when($name, fn ($q) => $q->where('name', 'like', Like::contains($name)));
         } else {
             if ($name !== null && !$this->sameLibrary($name)) {
                 return $this->outOfScope();
@@ -465,11 +466,11 @@ class AssistantTools
             $filters['type_mouvement'] = self::OWN_ACTION_LABELS[$action] ?? $action;
         }
         if ($document = $this->text($args, 'document')) {
-            $query->where('subject_label', 'like', "%{$document}%");
+            $query->where('subject_label', 'like', Like::contains($document));
             $filters['document'] = $document;
         }
         if ($member = $this->text($args, 'membre')) {
-            $query->whereHas('user', fn ($q) => $q->where('name', 'like', "%{$member}%"));
+            $query->whereHas('user', fn ($q) => $q->where('name', 'like', Like::contains($member)));
             $filters['membre'] = $member;
         }
         if ($range = $this->dateRange($args)) {
@@ -554,11 +555,11 @@ class AssistantTools
             $filters['type_element'] = $type;
         }
         if ($element) {
-            $query->where('subject_label', 'like', "%{$element}%");
+            $query->where('subject_label', 'like', Like::contains($element));
             $filters['element'] = $element;
         }
         if ($person = $this->text($args, 'utilisateur')) {
-            $query->whereHas('user', fn ($q) => $q->where('name', 'like', "%{$person}%"));
+            $query->whereHas('user', fn ($q) => $q->where('name', 'like', Like::contains($person)));
             $filters['utilisateur'] = $person;
         }
         if ($range = $this->dateRange($args)) {
@@ -625,7 +626,7 @@ class AssistantTools
             if ($name === null) {
                 return [null, null];
             }
-            $ids = Library::query()->where('name', 'like', "%{$name}%")->pluck('id')->all();
+            $ids = Library::query()->where('name', 'like', Like::contains($name))->pluck('id')->all();
 
             return $ids ? [$ids, null] : [null, ['trouve' => false, 'total' => 0, 'message' => "Aucune bibliothèque ne correspond à « {$name} » dans les données disponibles."]];
         }
@@ -676,17 +677,17 @@ class AssistantTools
         $applied = [];
 
         if ($title = $this->text($args, 'titre')) {
-            $query->where('documents.title', 'like', "%{$title}%");
+            $query->where('documents.title', 'like', Like::contains($title));
             $applied['titre'] = $title;
         }
         if ($type = $this->text($args, 'type')) {
             // « livres », « mémoires », « thèses » : le pluriel ne doit pas empêcher de trouver « Livre ».
             $singular = mb_strlen($type) > 3 ? preg_replace('/[sx]$/u', '', $type) : $type;
-            $query->where('documents.type', 'like', "%{$singular}%");
+            $query->where('documents.type', 'like', Like::contains($singular));
             $applied['type'] = $type;
         }
         if ($subject = $this->text($args, 'sujet')) {
-            $like = "%{$subject}%";
+            $like = Like::contains($subject);
             $query->where(fn ($q) => $q
                 ->where('documents.title', 'like', $like)
                 ->orWhere('documents.subtitle', 'like', $like)
@@ -697,7 +698,7 @@ class AssistantTools
             $applied['sujet'] = $subject;
         }
         if ($category = $this->text($args, 'categorie')) {
-            $query->whereHas('category', fn ($q) => $q->where('name', 'like', "%{$category}%"));
+            $query->whereHas('category', fn ($q) => $q->where('name', 'like', Like::contains($category)));
             $applied['categorie'] = $category;
         }
         if ($withStatus && ($status = $this->choice($args, 'statut', self::STATUSES))) {
