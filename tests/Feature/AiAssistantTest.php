@@ -465,3 +465,79 @@ test('les citations de pages hors contexte sont nettoyées sans casser les valid
     expect($text)->not->toContain('50');
     expect($text)->toContain('p. 4');
 });
+
+test('l\'assistant de lecture reste limité au document : consignes hors document et salutation sans appel à Gemini', function () {
+    [$document, $user] = aiSetup();
+    fakeGemini(RagService::OUT_OF_DOCUMENT . ' Posez une question sur le document.');
+
+    $hello = $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => 'Bonjour !']);
+    $hello->assertOk();
+    expect($hello->json('answer'))->toContain('Cours de biodiversité');
+    Http::assertNothingSent();
+
+    $off = $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => 'Quelle est la capitale du Japon et la biodiversité ?']);
+    $off->assertOk();
+    expect($off->json('answer'))->toContain(RagService::OUT_OF_DOCUMENT)->and($off->json('sources'))->toBe([]);
+
+    $prompt = collect(Http::recorded())->map(fn ($r) => $r[0]->data())->first(fn ($d) => isset($d['contents']))['contents'][0]['parts'][0]['text'];
+    expect($prompt)->toContain('QUESTION HORS DOCUMENT')->toContain(RagService::OUT_OF_DOCUMENT)->toContain('assistant de LECTURE de ce document');
+});
+
+test('l\'assistant de lecture donne l\'auteur et la date du livre depuis la fiche, sans appel à Gemini', function () {
+    [$document, $user] = aiSetup(['year' => 2019, 'published_at' => '2026-03-10 09:00:00']);
+    $document->authors()->attach([
+        \App\Models\Author::factory()->create(['name' => 'Rakoto Jean'])->id,
+        \App\Models\Author::factory()->create(['name' => 'Rasoa Marie'])->id,
+    ]);
+    Http::fake();
+
+    $ask = fn (string $q) => $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => $q])->assertOk()->json('answer');
+
+    expect($ask("Qui est l'auteur de ce livre ?"))->toContain('Rakoto Jean et Rasoa Marie')
+        ->and($ask('En quelle année ce livre a-t-il été publié ?'))->toContain('2019')->toContain('10/03/2026')
+        ->and($ask("Qui a écrit ce document et quelle est sa date de publication ?"))->toContain('Rakoto Jean')->toContain('2019');
+    Http::assertNothingSent();
+});
+
+test('auteur absent de la fiche : la question passe par Gemini, avec la fiche « non renseigné » dans le prompt', function () {
+    [$document, $user] = aiSetup(['year' => null, 'publisher' => 'Presses de Mahajanga']);
+    fakeGemini(RagService::NOT_FOUND);
+
+    $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => "Qui est l'auteur de ce livre ?"])->assertOk();
+
+    $prompt = collect(Http::recorded())->map(fn ($r) => $r[0]->data())->first(fn ($d) => isset($d['contents']))['contents'][0]['parts'][0]['text'];
+    expect($prompt)->toContain('FICHE DU DOCUMENT')->toContain('- Auteur(s) : non renseigné')
+        ->toContain('- Éditeur : Presses de Mahajanga')->toContain("- Année d'édition : non renseigné");
+});
+
+test('« quel est le contenu de la page X ? » : toutes les façons d\'écrire le numéro mènent à cette page', function () {
+    [$document, $user] = aiSetup();
+    fakeGemini('La page 3 contient : les écosystèmes marins (p. 3). Source : page 3');
+
+    $ask = function (string $q, array $extra = []) use ($document, $user) {
+        Http::fake([
+            '*:embedContent' => Http::response(['embedding' => ['values' => [1.0, 0.0, 0.0]]]),
+            '*:generateContent' => Http::response(['candidates' => [['content' => ['parts' => [['text' => 'La page 3 contient : les écosystèmes marins. Source : page 3']]]]]]),
+        ]);
+        $response = $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => $q] + $extra)->assertOk();
+        $recorded = collect(Http::recorded())->map(fn ($r) => $r[0]->data())->last(fn ($d) => isset($d["contents"]));
+
+        return [$response->json('answer'), $recorded['contents'][0]['parts'][0]['text'] ?? ''];
+    };
+
+    foreach (['Quel est le contenu de la page 3 ?', 'Que contient la page n°3 ?', 'De quoi parle la 3e page ?', 'Que contient la page trois ?', 'Quel est le contenu de la troisième page ?', 'Que contient la dernière page ?'] as $question) {
+        [$answer, $prompt] = $ask($question);
+        expect($prompt)->toContain('écosystèmes marins')->not->toContain('variété du vivant')
+            ->and($answer)->toContain('La page 3 contient');
+    }
+
+    // « cette page » = la page ouverte dans le lecteur.
+    [, $prompt] = $ask('Quel est le contenu de cette page ?', ['current_page' => 2]);
+    expect($prompt)->toContain('variété du vivant')->not->toContain('écosystèmes marins');
+
+    // Page qui n'existe pas : réponse claire, sans appel à Gemini.
+    Http::fake();
+    $missing = $this->actingAs($user, 'sanctum')->postJson("/api/documents/{$document->slug}/ask", ['question' => 'Quel est le contenu de la page 40 ?'])->json('answer');
+    expect($missing)->toContain("La page 40 n'existe pas")->toContain('page 3');
+    Http::assertNothingSent();
+});

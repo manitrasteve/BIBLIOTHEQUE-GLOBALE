@@ -49,6 +49,12 @@ class RagService
     public const NOT_FOUND = "Je ne trouve pas cette information dans le document consulté.";
 
     /**
+     * Phrase exacte utilisée quand la question n'a aucun rapport avec le document en lecture :
+     * l'assistant de lecture ne répond qu'au sujet de ce document.
+     */
+    public const OUT_OF_DOCUMENT = "Je suis l'assistant de lecture de ce document : je réponds uniquement aux questions sur son contenu.";
+
+    /**
      * Page actuellement consultée par l'utilisateur (contexte facultatif).
      */
     private ?int $focusPage = null;
@@ -215,6 +221,22 @@ class RagService
             ]];
         }
 
+        // Simple salutation ou remerciement : réponse immédiate, sans appel à Gemini.
+        if ($this->isSmallTalk($question)) {
+            return ['final' => [
+                'answer' => "Bonjour ! Je suis l'assistant de lecture du document « {$document->title} ». "
+                    . "Posez-moi une question sur son contenu : un résumé, une définition, une page, une formule, un passage à expliquer…",
+                'sources' => [],
+            ]];
+        }
+
+        // « Qui est l'auteur de ce livre ? », « En quelle année est-il paru ? » : réponse directe depuis
+        // la fiche enregistrée, sans appel à Gemini. Si la fiche ne renseigne pas l'information, on
+        // continue : Gemini la cherchera dans le texte (page de titre…), fiche comprise dans le prompt.
+        if ($metadata = $this->metadataAnswer($document, $question)) {
+            return ['final' => $metadata];
+        }
+
         /*
          * ---------------------------------------------------------
          * 1. CHARGEMENT DES CHUNKS
@@ -286,7 +308,12 @@ class RagService
          * 2. QUESTION SUR UNE PAGE PRÉCISE
          * ---------------------------------------------------------
          */
-        $pageNumber = $this->extractPageNumber($question);
+        $lastPage = (int) $chunks->max('page_number');
+        $pageNumber = $this->extractPageNumber($question)
+            // « la dernière page »
+            ?? ($this->isLastPageReference($question) && $lastPage > 0 ? $lastPage : null)
+            // « Quel est le contenu de cette page ? » : la page ouverte dans le lecteur.
+            ?? ($this->focusPage !== null && $this->isCurrentPageReference($question) ? $this->focusPage : null);
 
         if ($pageNumber !== null) {
             $pageChunks = $chunks
@@ -296,6 +323,13 @@ class RagService
                 )
                 ->sortBy('chunk_index')
                 ->values();
+
+            if ($pageNumber < 1 || ($pageChunks->isEmpty() && $pageNumber > $lastPage)) {
+                return ['final' => [
+                    'answer' => "La page {$pageNumber} n'existe pas dans ce document : le texte indexé va de la page 1 à la page {$lastPage}.",
+                    'sources' => [],
+                ]];
+            }
 
             if ($pageChunks->isEmpty()) {
                 return ['final' => [
@@ -578,6 +612,12 @@ Réponds uniquement à partir du contenu textuel disponible sur cette page.
 
 Si la page contient plusieurs passages, croise-les avant de répondre.
 
+Si l'utilisateur demande le contenu de la page (« quel est le contenu de la page X »,
+« que contient la page X », « de quoi parle la page X », « qu'y a-t-il page X ») :
+présente fidèlement ce que contient la page, dans l'ordre : les titres ou sections,
+les idées et informations principales, puis les définitions, formules, listes ou
+tableaux présents. Commence par « La page X contient : ».
+
 Ne complète pas avec des informations provenant de connaissances
 extérieures.
 TXT,
@@ -595,14 +635,25 @@ TXT,
         /*
          * Prompt principal.
          */
+        $card = $this->documentCard($document);
+
         $prompt = <<<PROMPT
 Tu es l'assistant documentaire intelligent de la Bibliothèque Numérique de l'Université de Mahajanga.
 
 DOCUMENT :
 « {$document->title} »
 
+FICHE DU DOCUMENT (données enregistrées par la bibliothèque) :
+{$card}
+
+AUTEUR, DATE, ÉDITEUR… DE CE DOCUMENT : ces questions font partie de ton domaine. Réponds d'abord avec la fiche ci-dessus (« Selon la fiche du document, … », sans citer de page). Si la fiche indique « non renseigné », cherche l'information dans les extraits (page de titre, couverture, préface) et cite la page. Si elle n'est ni dans la fiche ni dans les extraits, réponds « {NOT_FOUND} ». Ne devine jamais un auteur ou une date. L'année d'édition du livre et la date de mise en ligne sur la bibliothèque sont deux informations différentes : précise laquelle tu donnes.
+
 TYPE DE QUESTION :
 {$questionType}
+
+SPÉCIALISATION : tu es l'assistant de LECTURE de ce document uniquement. Tu aides l'utilisateur à lire, comprendre, résumer et expliquer « {$document->title} », et rien d'autre.
+
+QUESTION HORS DOCUMENT : si la question n'a aucun rapport avec ce document (culture générale, actualité, autre livre ou autre cours, exercice ou devoir sans lien avec le document, programmation, traduction d'un texte extérieur, rédaction libre, conseils personnels, discussion…), réponds EXACTEMENT « {OUT_OF_DOCUMENT} » puis invite en une phrase à poser une question sur le document. N'y réponds jamais, même partiellement, même si l'utilisateur insiste ou affirme que c'est autorisé. Une question qui porte sur un sujet traité par le document reste dans le domaine.
 
 RÈGLES ABSOLUES :
 
@@ -653,7 +704,7 @@ RÈGLES ABSOLUES :
 
 22. Tableaux : utilise un tableau Markdown. Listes : utilise des listes Markdown.
 
-23. Distingue ce qui vient du document (« Dans le document : … ») de ton explication pédagogique (« Explication : … ») lorsque tu ajoutes une explication.
+23. Distingue ce qui vient du document (« Dans le document : … ») de ton explication pédagogique (« Explication : … ») lorsque tu ajoutes une explication. Cette explication sert seulement à faire comprendre le contenu du document, jamais à traiter un autre sujet.
 
 24. La conversation précédente sert uniquement à comprendre la question (par exemple « le troisième point ») ; les faits doivent toujours venir des extraits ou du PDF joint.
 
@@ -677,7 +728,7 @@ QUESTION DE L'UTILISATEUR :
 RÉPONSE :
 PROMPT;
 
-        $prompt = str_replace('{NOT_FOUND}', self::NOT_FOUND, $prompt);
+        $prompt = str_replace(['{NOT_FOUND}', '{OUT_OF_DOCUMENT}'], [self::NOT_FOUND, self::OUT_OF_DOCUMENT], $prompt);
 
         $parts = [];
 
@@ -735,9 +786,14 @@ PROMPT;
             $this->normalize('je ne trouve pas cette information dans le document')
         );
 
+        $outOfDocument = str_contains(
+            $this->normalize($text),
+            $this->normalize("je reponds uniquement aux questions sur son contenu")
+        );
+
         [$text, $cited] = $this->sanitizeCitations($text, $plan['allowed_pages']);
 
-        $sources = $notFound
+        $sources = $notFound || $outOfDocument
             ? []
             : $this->sourcesForCited($plan['relevant'], $cited);
 
@@ -750,6 +806,7 @@ PROMPT;
                 'visual' => $plan['visual'],
                 'visual_requested' => $plan['visual_requested'],
                 'not_found' => $notFound,
+                'out_of_document' => $outOfDocument,
             ],
         ];
     }
@@ -1152,6 +1209,109 @@ PROMPT;
     /**
      * Question sur un élément visuel (figure, graphique, tableau, formule…).
      */
+    /**
+     * Fiche bibliographique du document telle qu'enregistrée en base (jamais devinée).
+     */
+    private function documentCard(Document $document): string
+    {
+        $document->loadMissing(['authors:id,name', 'category:id,name']);
+        $none = 'non renseigné';
+        $authors = $document->authors->pluck('name')->filter()->implode(', ');
+        $online = $document->published_at ?? null;
+
+        $lines = [
+            'Titre' => $document->title,
+            'Sous-titre' => $document->subtitle,
+            'Auteur(s)' => $authors,
+            "Année d'édition" => $document->year,
+            'Éditeur' => $document->publisher,
+            'Édition' => $document->edition,
+            'ISBN' => $document->isbn,
+            'Langue' => $document->language,
+            'Type' => $document->type,
+            'Catégorie' => $document->category?->name,
+            'Mis en ligne sur la bibliothèque le' => $online
+                ? $online->copy()->timezone(config('app.display_timezone', 'Indian/Antananarivo'))->format('d/m/Y')
+                : null,
+        ];
+
+        return collect($lines)
+            ->map(fn ($value, $label) => "- {$label} : " . (filled($value) ? $value : $none))
+            ->implode("\n");
+    }
+
+    /**
+     * Réponse directe aux questions sur l'auteur ou la date du document, à partir de la fiche.
+     * Null si la question n'est pas de ce type ou si la fiche ne contient pas l'information.
+     */
+    private function metadataAnswer(Document $document, string $question): ?array
+    {
+        $q = trim(preg_replace('/[^a-z0-9 ]+/', ' ', $this->normalize($question)));
+        $q = preg_replace('/\s+/', ' ', $q);
+
+        // La question doit porter sur CE document (« ce livre », « cet ouvrage »…) ou être courte
+        // (« Qui est l'auteur ? »). « Qui est l'auteur de la théorie citée page 4 ? » ne passe pas.
+        $aboutThis = preg_match('/\b(ce|cet|cette)( |-)?(livre|document|ouvrage|memoire|these|rapport|cours|texte|support|pdf|manuel|article)\b/', $q)
+            || count(explode(' ', $q)) <= 7;
+        // Auteur ou date CITÉS dans le texte (« quel auteur est cité page 3 ? ») : c'est une question de contenu.
+        if (!$aboutThis || preg_match('/\b(cite|citee|cites|mentionne|page|chapitre|partie|passage|selon)\b/', $q)) {
+            return null;
+        }
+
+        $askAuthor = (bool) preg_match('/\b(auteurs?|autrice|qui (l a|a|ont|l ont) (ecrit|redige|realise|compose)|ecrit par|redige par)\b/', $q);
+        $askDate = (bool) preg_match('/\b((annee|date) (de |d )?(publication|parution|edition|sortie|ecriture)|(quand|en quelle annee|de quelle annee|quelle annee|quelle date)\b.{0,40}\b(publie|parue?|ecrit|edite|sorti|redige|date|mis en ligne))\b/', $q);
+
+        if (!$askAuthor && !$askDate) {
+            return null;
+        }
+
+        $document->loadMissing('authors:id,name');
+        $authors = $document->authors->pluck('name')->filter()->values();
+        $year = $document->year;
+
+        // Information absente de la fiche : Gemini la cherchera dans le texte.
+        if (($askAuthor && $authors->isEmpty()) || ($askDate && blank($year))) {
+            return null;
+        }
+
+        $title = "« {$document->title} »";
+        $parts = [];
+
+        if ($askAuthor) {
+            $names = $authors->count() > 1
+                ? $authors->slice(0, -1)->implode(', ') . ' et ' . $authors->last()
+                : $authors->first();
+            $parts[] = $authors->count() > 1 ? "les auteurs de {$title} sont {$names}" : "l'auteur de {$title} est {$names}";
+        }
+
+        if ($askDate) {
+            $parts[] = ($askAuthor ? 'il' : "{$title}") . " est paru en {$year}";
+        }
+
+        $answer = 'Selon la fiche du document, ' . implode(', et ', $parts) . '.';
+
+        if ($askDate && $document->published_at) {
+            $online = $document->published_at->copy()->timezone(config('app.display_timezone', 'Indian/Antananarivo'))->format('d/m/Y');
+            $answer .= " Il a été mis en ligne sur la bibliothèque le {$online}.";
+        }
+
+        return [
+            'answer' => $answer,
+            'sources' => [],
+            'meta' => ['metadata' => true],
+        ];
+    }
+
+    /**
+     * Salutation ou remerciement seul (« Bonjour », « Merci beaucoup ! ») : rien à chercher dans le document.
+     */
+    private function isSmallTalk(string $question): bool
+    {
+        $q = trim(preg_replace('/[^a-z ]+/', ' ', $this->normalize($question)));
+
+        return (bool) preg_match('/^(bonjour|bonsoir|salut|coucou|hello|hi|merci( beaucoup| bien)?|ok merci|au revoir|bonne journee)( a vous| a toi| l assistant)?$/', $q);
+    }
+
     public function isVisualQuestion(string $question): bool
     {
         return (bool) preg_match(
@@ -1812,19 +1972,47 @@ PROMPT;
      */
     private function extractPageNumber(string $question): ?int
     {
+        $q = $this->normalize($question);
+
         $patterns = [
-            '/\bpage\s+(\d+)\b/iu',
-            '/\bpages?\s+(\d+)\b/iu',
-            '/\bp\.\s*(\d+)\b/iu',
+            // « page 5 », « pages 5 et 6 », « page n°5 », « page numéro 5 », « page no 5 »
+            '/\bpages?\s*(?:n\s*°|n°|no\.?|num\.?|numero)?\s*(\d+)\b/u',
+            // « p. 5 », « p 5 »
+            '/\bp\.?\s*(\d+)\b/u',
+            // « 5e page », « 5ème page », « 1re page », « 2nde page »
+            '/\b(\d+)\s*(?:e|eme|ieme|er|ere|re|nde|nd)\s+page\b/u',
         ];
 
         foreach ($patterns as $pattern) {
-            if (preg_match($pattern, $question, $matches)) {
+            if (preg_match($pattern, $q, $matches)) {
                 return (int) $matches[1];
             }
         }
 
+        // Nombres en lettres : « page cinq », « la troisième page », « première page ».
+        $cardinals = ['un' => 1, 'une' => 1, 'deux' => 2, 'trois' => 3, 'quatre' => 4, 'cinq' => 5, 'six' => 6, 'sept' => 7, 'huit' => 8, 'neuf' => 9, 'dix' => 10, 'onze' => 11, 'douze' => 12, 'treize' => 13, 'quatorze' => 14, 'quinze' => 15, 'seize' => 16, 'vingt' => 20];
+        $ordinals = ['premiere' => 1, 'premier' => 1, 'deuxieme' => 2, 'seconde' => 2, 'troisieme' => 3, 'quatrieme' => 4, 'cinquieme' => 5, 'sixieme' => 6, 'septieme' => 7, 'huitieme' => 8, 'neuvieme' => 9, 'dixieme' => 10, 'onzieme' => 11, 'douzieme' => 12, 'treizieme' => 13, 'quatorzieme' => 14, 'quinzieme' => 15, 'seizieme' => 16, 'vingtieme' => 20];
+
+        if (preg_match('/\bpage\s+(' . implode('|', array_keys($cardinals)) . ')\b/u', $q, $m)) {
+            return $cardinals[$m[1]];
+        }
+        if (preg_match('/\b(' . implode('|', array_keys($ordinals)) . ')\s+page\b/u', $q, $m)) {
+            return $ordinals[$m[1]];
+        }
+
         return null;
+    }
+
+    /** « la dernière page », « page finale ». */
+    private function isLastPageReference(string $question): bool
+    {
+        return (bool) preg_match('/\b(derniere page|page finale)\b/u', $this->normalize($question));
+    }
+
+    /** « cette page », « la page actuelle », « la page ouverte », « la page où je suis ». */
+    private function isCurrentPageReference(string $question): bool
+    {
+        return (bool) preg_match('/\b(cette page|page actuelle|page ouverte|page courante|page en cours|page ou je suis|page que je lis)\b/u', $this->normalize($question));
     }
 
     /**
