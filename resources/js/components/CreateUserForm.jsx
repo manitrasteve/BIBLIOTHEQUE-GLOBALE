@@ -310,7 +310,7 @@ export default function CreateUserForm({
                                         required
                                         value={form.school}
                                         onChange={update("school")}
-                                        className="h-9 w-full rounded-md border border-slate-200 bg-surface px-3 text-sm text-slate-900 outline-none focus:border-brass focus:ring-2 focus:ring-indigo-200"
+                                        className="h-8 w-full rounded-md border border-slate-200 bg-surface px-2.5 py-0 text-sm text-slate-900 outline-none focus:border-brass focus:ring-2 focus:ring-indigo-200"
                                     >
                                         <option value="">Choisir le centre…</option>
                                         {CENTERS.map((center) => (
