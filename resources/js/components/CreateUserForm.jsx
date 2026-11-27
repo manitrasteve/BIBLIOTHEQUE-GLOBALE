@@ -136,7 +136,6 @@ export default function CreateUserForm({
         niveau_type: "Université",
         niveau_detail: "",
         faculty: "",
-        department: "",
         position: "",
         teaching_specialty: "",
         research_lab: "",
@@ -325,7 +324,6 @@ export default function CreateUserForm({
                                     "text",
                                     true,
                                 )}
-                                {field("department", "Département")}
                                 {field("position", "Fonction / Grade")}
                                 {field(
                                     "teaching_specialty",
