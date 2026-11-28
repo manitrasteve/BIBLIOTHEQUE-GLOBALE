@@ -136,7 +136,15 @@ it('demande du bibliothécaire validée par l\'administrateur : e-mail avec un l
     completeSetup(setupLinkIn(lastMailTo('par.biblio@example.test')), 'par.biblio@example.test');
 });
 
-it('renvoie le lien d\'un compte créé : seul le nouveau lien fonctionne', function () {
+/** Jeton du lien de création contenu dans une adresse d'e-mail. */
+function setupTokenOf(string $link): string
+{
+    parse_str(parse_url($link, PHP_URL_QUERY), $query);
+
+    return $query['token'];
+}
+
+it('renvoie le lien d\'un compte créé : l\'e-mail précédent fonctionne encore', function () {
     setupAdmin();
     $this->postJson('/api/users/creer', memberPayload('chercheur', 'renvoi@example.test'))->assertCreated();
     $firstLink = setupLinkIn(lastMailTo('renvoi@example.test'));
@@ -148,9 +156,58 @@ it('renvoie le lien d\'un compte créé : seul le nouveau lien fonctionne', func
     $newLink = setupLinkIn(lastMailTo('renvoi@example.test'));
     expect($newLink)->not->toBe($firstLink);
 
-    parse_str(parse_url($firstLink, PHP_URL_QUERY), $old);
-    $this->postJson('/api/account-requests/setup/'.urlencode($old['token']), ['password' => 'MotDePasse123', 'password_confirmation' => 'MotDePasse123'])->assertNotFound(); // ancien lien invalidé
-    completeSetup($newLink, 'renvoi@example.test');
+    // La personne ouvre le premier e-mail après le renvoi : le lien marche toujours.
+    $this->getJson('/api/account-requests/setup/'.urlencode(setupTokenOf($firstLink)))->assertOk();
+    completeSetup($firstLink, 'renvoi@example.test');
+
+    // Mot de passe créé : aucun des deux liens ne peut plus le réécrire.
+    $this->postJson('/api/account-requests/setup/'.urlencode(setupTokenOf($newLink)), ['password' => 'AutreMotDePasse1', 'password_confirmation' => 'AutreMotDePasse1'])
+        ->assertNotFound();
+    expect($request->fresh()->previous_setup_token_hash)->toBeNull();
+});
+
+it('après deux renvois, le plus ancien lien est refusé avec un message qui explique quoi faire', function () {
+    setupAdmin();
+    $this->postJson('/api/users/creer', memberPayload('chercheur', 'renvoi2@example.test'))->assertCreated();
+    $firstLink = setupLinkIn(lastMailTo('renvoi2@example.test'));
+    $request = AccountRequest::where('email', 'renvoi2@example.test')->firstOrFail();
+
+    $this->postJson("/api/account-requests/{$request->id}/resend-setup-link")->assertOk();
+    $secondLink = setupLinkIn(lastMailTo('renvoi2@example.test'));
+    $this->postJson("/api/account-requests/{$request->id}/resend-setup-link")->assertOk();
+    $lastLink = setupLinkIn(lastMailTo('renvoi2@example.test'));
+
+    $this->getJson('/api/account-requests/setup/'.urlencode(setupTokenOf($firstLink)))
+        ->assertNotFound()
+        ->assertJsonPath('message', fn ($m) => str_contains($m, 'dernier e-mail reçu'));
+    $this->getJson('/api/account-requests/setup/'.urlencode(setupTokenOf($secondLink)))->assertOk();
+    completeSetup($lastLink, 'renvoi2@example.test');
+});
+
+it('le rappel automatique ne casse pas le lien du premier e-mail', function () {
+    setupAdmin();
+    $this->postJson('/api/users/creer', memberPayload('chercheur', 'rappel.lien@example.test'))->assertCreated();
+    $firstLink = setupLinkIn(lastMailTo('rappel.lien@example.test'));
+    AccountRequest::where('email', 'rappel.lien@example.test')->update(['setup_expires_at' => now()->addHours(10)]);
+
+    expect(app(\App\Services\SetupLinkReminder::class)->sendDue())->toBe(1);
+    expect(setupLinkIn(lastMailTo('rappel.lien@example.test')))->not->toBe($firstLink);
+
+    completeSetup($firstLink, 'rappel.lien@example.test');
+});
+
+it('la désactivation du compte invalide aussi le lien précédent', function () {
+    setupAdmin();
+    $this->postJson('/api/users/creer', memberPayload('chercheur', 'desac.lien@example.test'))->assertCreated();
+    $firstLink = setupLinkIn(lastMailTo('desac.lien@example.test'));
+    $request = AccountRequest::where('email', 'desac.lien@example.test')->firstOrFail();
+    $this->postJson("/api/account-requests/{$request->id}/resend-setup-link")->assertOk();
+
+    $user = User::where('email', 'desac.lien@example.test')->firstOrFail();
+    $this->postJson("/api/users/{$user->id}/deactivate", ['reason' => 'test'])->assertOk();
+
+    $this->getJson('/api/account-requests/setup/'.urlencode(setupTokenOf($firstLink)))->assertNotFound();
+    expect($request->fresh()->previous_setup_token_hash)->toBeNull();
 });
 
 it('renvoie le lien d\'un bibliothécaire qui n\'a pas encore créé son mot de passe', function () {

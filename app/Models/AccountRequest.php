@@ -71,12 +71,13 @@ class AccountRequest extends Model
 
         // Création du mot de passe
         'setup_token_hash',
+        'previous_setup_token_hash',
         'setup_expires_at',
         'setup_reminder_sent_at',
     ];
 
-    // Empreinte du lien de création du mot de passe : jamais renvoyée par l'API.
-    protected $hidden = ['setup_token_hash'];
+    // Empreintes des liens de création du mot de passe : jamais renvoyées par l'API.
+    protected $hidden = ['setup_token_hash', 'previous_setup_token_hash'];
 
     protected $casts = [
         'date_of_birth' => 'date',
@@ -99,6 +100,10 @@ class AccountRequest extends Model
             if ($req->isDirty('setup_expires_at') && !$req->isDirty('setup_reminder_sent_at')) {
                 $req->setup_reminder_sent_at = null;
             }
+            // Lien effacé (mot de passe créé, compte désactivé…) : le lien précédent ne doit pas lui survivre.
+            if ($req->isDirty('setup_token_hash') && $req->setup_token_hash === null) {
+                $req->previous_setup_token_hash = null;
+            }
         });
 
         static::creating(function (AccountRequest $req) {
@@ -111,6 +116,32 @@ class AccountRequest extends Model
                 $req->request_number = \App\Support\AccountRequestRules::newRequestNumber($req->getAttributes());
             }
         });
+    }
+
+    /**
+     * Demande dont le lien de création du mot de passe correspond à ce jeton : le lien actuel,
+     * ou celui qu'il a remplacé (renvoi du lien, rappel), pour que l'e-mail précédent fonctionne encore.
+     */
+    public static function findBySetupToken(string $token): ?self
+    {
+        return static::whereNotNull('setup_token_hash')
+            ->where('status', 'validee')
+            ->get()
+            ->first(fn (self $request) => \Illuminate\Support\Facades\Hash::check($token, $request->setup_token_hash)
+                || ($request->previous_setup_token_hash && \Illuminate\Support\Facades\Hash::check($token, $request->previous_setup_token_hash)));
+    }
+
+    /**
+     * Nouveau lien de création du mot de passe (renvoi, rappel) : le lien actuel devient le lien
+     * précédent et reste valable, l'e-mail que la personne a peut-être déjà ouvert continue de marcher.
+     */
+    public function replaceSetupToken(string $tokenHash, array $attributes = []): void
+    {
+        $this->update([
+            ...$attributes,
+            'previous_setup_token_hash' => $this->setup_token_hash,
+            'setup_token_hash' => $tokenHash,
+        ]);
     }
 
     /**

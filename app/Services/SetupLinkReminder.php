@@ -9,8 +9,8 @@ use App\Models\User;
  * Rappel « créez votre mot de passe » : envoyé une seule fois, dans les dernières heures avant l'expiration
  * du lien, à une personne dont la demande est validée mais qui n'a pas encore créé son mot de passe.
  *
- * Le lien n'est conservé que sous forme d'empreinte : le rappel contient donc un nouveau lien, qui remplace
- * le précédent SANS prolonger le délai (même date d'expiration).
+ * Le lien n'est conservé que sous forme d'empreinte : le rappel contient donc un nouveau lien. Le lien du
+ * premier e-mail reste valable, et le délai n'est PAS prolongé (même date d'expiration).
  */
 class SetupLinkReminder
 {
@@ -52,8 +52,9 @@ class SetupLinkReminder
                 continue;
             }
 
-            // E-mail parti : le nouveau lien remplace l'ancien. Délai inchangé (setup_expires_at non modifié).
-            $accountRequest->update(['setup_token_hash' => $tokenHash, 'setup_reminder_sent_at' => now()]);
+            // E-mail parti : nouveau lien, l'ancien reste valable (le premier e-mail continue de marcher).
+            // Délai inchangé (setup_expires_at non modifié).
+            $accountRequest->replaceSetupToken($tokenHash, ['setup_reminder_sent_at' => now()]);
             $sent++;
         }
 

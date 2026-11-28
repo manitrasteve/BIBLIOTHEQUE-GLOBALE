@@ -1071,18 +1071,17 @@ class AccountRequestController extends Controller
     /**
      * Affichage du formulaire de création du mot de passe.
      */
+    // Lien inconnu : remplacé deux fois depuis, déjà utilisé, ou compte désactivé entre-temps.
+    private const SETUP_LINK_INVALID = 'Ce lien n’est plus valable : votre mot de passe a peut-être déjà été créé, '
+        . 'ou un lien plus récent vous a été envoyé. Ouvrez le dernier e-mail reçu, ou connectez-vous si votre mot de passe existe déjà.';
+
     public function setupForm(string $token)
     {
-        $accountRequest = AccountRequest::whereNotNull('setup_token_hash')
-            ->where('status', 'validee')
-            ->get()
-            ->first(function ($request) use ($token) {
-                return Hash::check($token, $request->setup_token_hash);
-            });
+        $accountRequest = AccountRequest::findBySetupToken($token);
 
         if (!$accountRequest) {
             return response()->json([
-                'message' => 'Lien invalide ou expiré.',
+                'message' => self::SETUP_LINK_INVALID,
             ], 404);
         }
 
@@ -1117,16 +1116,11 @@ class AccountRequestController extends Controller
             ],
         ]);
 
-        $accountRequest = AccountRequest::whereNotNull('setup_token_hash')
-            ->where('status', 'validee')
-            ->get()
-            ->first(function ($request) use ($token) {
-                return Hash::check($token, $request->setup_token_hash);
-            });
+        $accountRequest = AccountRequest::findBySetupToken($token);
 
         if (!$accountRequest) {
             return response()->json([
-                'message' => 'Lien invalide ou expiré.',
+                'message' => self::SETUP_LINK_INVALID,
             ], 404);
         }
 
@@ -1337,8 +1331,8 @@ class AccountRequestController extends Controller
 
         [$token, $tokenHash] = $this->provisioner->newSetupToken();
 
-        $accountRequest->update([
-            'setup_token_hash' => $tokenHash,
+        // Le lien envoyé avant reste valable : la personne a peut-être déjà ouvert l'ancien e-mail.
+        $accountRequest->replaceSetupToken($tokenHash, [
             'setup_expires_at' => now()->addHours(AccountRequest::SETUP_LINK_HOURS),
         ]);
 

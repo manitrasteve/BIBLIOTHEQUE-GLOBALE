@@ -84,6 +84,7 @@ class TrashController extends Controller
             $accountRequest->update([
                 'status' => 'validee',
                 'setup_token_hash' => Hash::make($token),
+                'previous_setup_token_hash' => null, // un lien d'avant la suppression ne doit pas revivre
                 'setup_expires_at' => now()->addHours(AccountRequest::SETUP_LINK_HOURS),
                 'setup_reminder_sent_at' => null, // nouveau lien : son rappel reste à envoyer
             ]);

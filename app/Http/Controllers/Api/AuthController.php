@@ -260,7 +260,7 @@ class AuthController extends Controller
         // pouvoir le réécrire.
         AccountRequest::where('created_user_id', $user->id)
             ->whereNotNull('setup_token_hash')
-            ->update(['setup_token_hash' => null, 'setup_expires_at' => null]);
+            ->update(['setup_token_hash' => null, 'previous_setup_token_hash' => null, 'setup_expires_at' => null]);
 
         return response()->json([
             'message' => 'Votre mot de passe a été réinitialisé avec succès.',

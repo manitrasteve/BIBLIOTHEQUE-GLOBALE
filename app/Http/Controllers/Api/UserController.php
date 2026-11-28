@@ -270,7 +270,7 @@ class UserController extends Controller
         // Idem pour le lien de création du mot de passe : il réactiverait le compte (setupPassword).
         \App\Models\AccountRequest::where('created_user_id', $user->id)
             ->whereNotNull('setup_token_hash')
-            ->update(['setup_token_hash' => null, 'setup_expires_at' => null]);
+            ->update(['setup_token_hash' => null, 'previous_setup_token_hash' => null, 'setup_expires_at' => null]);
         \App\Services\NotificationService::send($user, 'compte_desactive', 'Compte désactivé', "Votre compte a été désactivé. Raison : {$data['reason']}", $user);
 
         if ($registry = MemberRegistry::where('user_id', $user->id)->first()) {
