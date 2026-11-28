@@ -215,6 +215,40 @@ test('un dépôt arrive en vérification, puis la publication prévient l’ense
         ->and(AppNotification::where('user_id', $inClass->id)->where('type', 'lecture_recommandee')->exists())->toBeTrue();
 });
 
+test('un enseignant dépose sa thèse (gros PDF) : après publication, elle est rangée avec les thèses', function () {
+    Storage::fake('local');
+    $t = teacher();
+    $admin = User::factory()->create(['role' => 'administrateur', 'is_active' => true]);
+    Library::factory()->create(); // le formulaire n'envoie pas de bibliothèque : repli sur la première
+    Sanctum::actingAs($t);
+
+    // Une thèse pèse souvent plusieurs dizaines de Mo : 45 Mo passent (limite 50 Mo).
+    $id = $this->post('/api/teacher-submissions', [
+        'title' => 'Dynamique sédimentaire de la baie de Bombetoka', 'type' => 'Thèse', 'category' => 'Océanographie',
+        'file' => UploadedFile::fake()->create('these.pdf', 45 * 1024, 'application/pdf'),
+    ], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('status', 'soumis')->assertJsonPath('type', 'Thèse')->json('id');
+
+    expect(AppNotification::where('user_id', $admin->id)->where('type', 'document_ajoute')->exists())->toBeTrue();
+    $this->getJson('/api/teacher-submissions')->assertOk()->assertJsonPath('0.type', 'Thèse');
+
+    DocumentPublisher::publish(Document::find($id), $admin->id);
+
+    // Filtre « Thèse » de la recherche (valeur « these ») : la thèse déposée y apparaît.
+    $this->getJson('/api/documents?type=these')->assertOk()
+        ->assertJsonPath('data.0.slug', Document::find($id)->slug)
+        ->assertJsonPath('data.0.type', 'Thèse');
+});
+
+test('un PDF de plus de 50 Mo est refusé avec un message clair', function () {
+    Storage::fake('local');
+    Sanctum::actingAs(teacher());
+
+    $this->post('/api/teacher-submissions', [
+        'title' => 'Thèse trop lourde', 'type' => 'Thèse', 'category' => 'Océanographie',
+        'file' => UploadedFile::fake()->create('these.pdf', 51 * 1024, 'application/pdf'),
+    ], ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('file');
+});
+
 test('un dépôt refusé porte un motif et peut être renvoyé corrigé', function () {
     Storage::fake('local');
     $t = teacher();

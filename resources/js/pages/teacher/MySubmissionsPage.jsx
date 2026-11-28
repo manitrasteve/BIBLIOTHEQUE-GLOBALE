@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { FileUp, UploadCloud, FileText, Tag, FolderOpen, AlignLeft, BookOpenCheck, Send, FileCheck2, Plus, ArrowLeft, ImageIcon, X, BookOpen, ListChecks, FlaskConical, CalendarDays, GraduationCap, MoreHorizontal } from "lucide-react";
+import { FileUp, UploadCloud, FileText, Tag, FolderOpen, AlignLeft, BookOpenCheck, Send, FileCheck2, Plus, ArrowLeft, ImageIcon, X, BookOpen, ListChecks, FlaskConical, CalendarDays, GraduationCap, MoreHorizontal, ScrollText } from "lucide-react";
 import { api } from "../../lib/api";
 import { useToast } from "../../components/Toast";
 import { usePageRefresh } from "../../context/RefreshContext";
@@ -9,10 +9,11 @@ import { sortRows } from "../../lib/sort";
 import RichTextEditor from "../../components/RichTextEditor";
 import { useTopProgress } from "../../components/RefreshView";
 
-const TYPES = ["Polycopié", "Travaux dirigés", "Travaux pratiques", "Annales", "Cours", "Autre"];
+// « Thèse » : même libellé que le formulaire du Service Numérique, pour que le dépôt soit rangé avec les autres thèses.
+const TYPES = ["Polycopié", "Travaux dirigés", "Travaux pratiques", "Annales", "Cours", "Thèse", "Autre"];
 const OTHER = "__autre__";
 // Icône de chaque type (tuiles du formulaire).
-const TYPE_ICONS = { "Polycopié": BookOpen, "Travaux dirigés": ListChecks, "Travaux pratiques": FlaskConical, "Annales": CalendarDays, "Cours": GraduationCap, "Autre": MoreHorizontal };
+const TYPE_ICONS = { "Polycopié": BookOpen, "Travaux dirigés": ListChecks, "Travaux pratiques": FlaskConical, "Annales": CalendarDays, "Cours": GraduationCap, "Thèse": ScrollText, "Autre": MoreHorizontal };
 const EMPTY = { title: "", type: "Polycopié", typeOther: "", category: "", categoryOther: "", abstract: "", course_list_id: "" };
 // Limite du serveur (règle « cover » de TeacherSubmissionController).
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
