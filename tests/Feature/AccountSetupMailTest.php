@@ -176,6 +176,21 @@ it('réserve le renvoi du lien d\'un bibliothécaire à l\'administrateur', func
     $this->postJson("/api/librarians/{$librarian->id}/resend-setup-link")->assertForbidden();
 });
 
+it('répond à « Créer » sans attendre l\'envoi des e-mails (lien mis en file d\'attente)', function () {
+    setupAdmin();
+    \Illuminate\Support\Facades\Queue::fake();
+
+    $this->postJson('/api/users/creer', memberPayload('chercheur', 'rapide@example.test'))->assertCreated();
+    $this->postJson('/api/librarians', [
+        'last_name' => 'Rapide', 'email' => 'lib.rapide@example.test', 'phone' => '0340000009', 'address' => 'Mahajanga',
+        'gender' => 'masculin', 'cin_number' => '123456789013', 'cin_issued_at' => '2015-01-10',
+    ])->assertCreated();
+
+    // Aucun e-mail envoyé pendant la requête : les deux envois attendent dans la file.
+    expect(app('mailer')->getSymfonyTransport()->messages())->toHaveCount(0);
+    \Illuminate\Support\Facades\Queue::assertPushed(\Illuminate\Queue\CallQueuedClosure::class, 2);
+});
+
 describe('serveur de messagerie injoignable', function () {
     beforeEach(function () {
         // Port fermé : la connexion SMTP échoue immédiatement, comme lors d'une coupure réseau.
@@ -187,36 +202,40 @@ describe('serveur de messagerie injoignable', function () {
         ]);
     });
 
-    it('signale l\'échec à la création par l\'administrateur (le compte reste créé)', function () {
-        setupAdmin();
+    // L'e-mail part en arrière-plan (le bouton ne l'attend plus) : l'échec arrive par notification.
+    it('prévient l\'administrateur par notification si le lien d\'un compte créé n\'a pas pu partir (le compte reste créé)', function () {
+        $admin = setupAdmin();
 
-        $this->postJson('/api/users/creer', memberPayload('chercheur', 'echec@example.test'))
-            ->assertCreated()
-            ->assertJsonPath('mail_sent', false)
-            ->assertJsonPath('message', fn ($m) => str_contains($m, 'n’a pas pu être envoyé') && str_contains($m, 'Renvoyer le lien'));
+        $this->postJson('/api/users/creer', memberPayload('chercheur', 'echec@example.test'))->assertCreated();
 
-        expect(User::where('email', 'echec@example.test')->exists())->toBeTrue();
+        expect(User::where('email', 'echec@example.test')->exists())->toBeTrue()
+            ->and(AppNotification::where('user_id', $admin->id)->where('type', 'envoi_email_echoue')
+                ->where('message', 'like', '%echec@example.test%Renvoyer le lien%')->exists())->toBeTrue();
     });
 
-    it('signale l\'échec à la création d\'un bibliothécaire', function () {
-        setupAdmin();
+    it('prévient l\'administrateur par notification si le lien d\'un bibliothécaire n\'a pas pu partir', function () {
+        $admin = setupAdmin();
 
         $this->postJson('/api/librarians', [
             'last_name' => 'Rabe', 'email' => 'lib.echec@example.test', 'phone' => '0340000003', 'address' => 'Mahajanga',
             'gender' => 'masculin', 'cin_number' => '123456789012', 'cin_issued_at' => '2015-01-10',
-        ])->assertCreated()->assertJsonPath('mail_sent', false);
+        ])->assertCreated();
+
+        expect(AppNotification::where('user_id', $admin->id)->where('type', 'envoi_email_echoue')
+            ->where('message', 'like', '%lib.echec@example.test%')->exists())->toBeTrue();
     });
 
-    it('renvoie une erreur claire quand le renvoi du lien échoue', function () {
-        setupAdmin();
+    it('prévient l\'administrateur par notification quand le renvoi du lien échoue', function () {
+        $admin = setupAdmin();
         config(['mail.default' => 'array']);
         $this->postJson('/api/users/creer', memberPayload('chercheur', 'renvoi.echec@example.test'))->assertCreated();
         config(['mail.default' => 'smtp']);
         $request = AccountRequest::where('email', 'renvoi.echec@example.test')->firstOrFail();
 
-        $this->postJson("/api/account-requests/{$request->id}/resend-setup-link")
-            ->assertStatus(503)
-            ->assertJsonPath('message', fn ($m) => str_contains($m, 'injoignable'));
+        $this->postJson("/api/account-requests/{$request->id}/resend-setup-link")->assertOk();
+
+        expect(AppNotification::where('user_id', $admin->id)->where('type', 'envoi_email_echoue')
+            ->where('message', 'like', '%renvoi.echec@example.test%injoignable%')->exists())->toBeTrue();
     });
 
     it('prévient l\'administrateur si le lien d\'une demande validée n\'a pas pu partir', function () {

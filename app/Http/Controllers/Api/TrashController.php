@@ -8,6 +8,7 @@ use App\Models\Document;
 use App\Models\MemberRegistry;
 use App\Models\AccountRequest;
 use App\Services\ActivityLogService;
+use App\Support\BackgroundMail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
@@ -97,7 +98,7 @@ class TrashController extends Controller
                 'is_active' => false,
             ]);
 
-            $mailSent = $this->sendRestoreMail($accountRequest, $user, $token);
+            $this->sendRestoreMail($accountRequest, $user, $token, $request->user());
         } else {
             // Compte sans demande (importé, créé avant le parcours actuel) : même traitement qu'une
             // réactivation, sinon il retrouverait son ancien mot de passe à la restauration.
@@ -108,14 +109,14 @@ class TrashController extends Controller
             ]);
             $user->tokens()->delete();
 
-            $mailSent = app(UserController::class)->sendCreationLink($user, 'Votre compte a été restauré — créez votre nouveau mot de passe', [
+            app(UserController::class)->sendCreationLink($user, 'Votre compte a été restauré — créez votre nouveau mot de passe', [
                 'heading' => 'Votre compte a été restauré',
                 'paragraphs' => [
                     "Bonjour {$user->name},",
                     'Votre compte de la Bibliothèque Numérique a été restauré par l’administrateur.',
                     'Pour des raisons de sécurité, vous devez créer un nouveau mot de passe avant de pouvoir utiliser votre compte.',
                 ],
-            ]);
+            ], $request->user());
         }
 
         /*
@@ -132,8 +133,8 @@ class TrashController extends Controller
 
         ActivityLogService::log($request->user()->id, 'restauration_utilisateur', $user->name, $user);
 
-        // mail_sent : le lien de création du mot de passe est-il réellement parti ?
-        return response()->json([...$user->load('library')->toArray(), 'mail_sent' => $mailSent]);
+        // Le lien part en arrière-plan ; un échec d'envoi est signalé à l'administrateur par une notification.
+        return response()->json([...$user->load('library')->toArray(), 'mail_sent' => true]);
     }
 
     public function restoreDocument(Request $request, string $id)
@@ -228,13 +229,14 @@ class TrashController extends Controller
     }
 
     /**
-     * Envoie l'e-mail après restauration du compte ; false si l'envoi échoue.
+     * Envoie l'e-mail après restauration du compte, en arrière-plan (échec signalé à $admin).
      */
     private function sendRestoreMail(
         AccountRequest $accountRequest,
         User $user,
-        string $token
-    ): bool {
+        string $token,
+        User $admin
+    ): void {
         $url = rtrim(config('app.url'), '/')
             . '/creer-mot-de-passe?token='
             . urlencode($token);
@@ -260,24 +262,18 @@ class TrashController extends Controller
             'footerNote' => 'Conservez précieusement votre numéro de compte : il pourra vous être demandé en cas de perte de vos informations.',
         ];
 
-        try {
-            Mail::send(
+        $email = $user->email;
+        BackgroundMail::send(
+            static fn () => Mail::send(
                 'emails.notice',
                 $content,
-                function ($message) use ($user) {
-                    $message
-                        ->to($user->email)
-                        ->subject(
-                            'Votre compte a été restauré — créez votre nouveau mot de passe'
-                        );
-                }
-            );
-        } catch (\Throwable $e) {
-            report($e);
-
-            return false;
-        }
-
-        return true;
+                fn ($message) => $message
+                    ->to($email)
+                    ->subject('Votre compte a été restauré — créez votre nouveau mot de passe')
+            ),
+            $admin,
+            "Le lien de création du mot de passe n’a pas pu être envoyé à {$email} après la restauration du compte (serveur de messagerie injoignable). Utilisez « Renvoyer le lien » depuis la gestion des utilisateurs.",
+            $user
+        );
     }
 }

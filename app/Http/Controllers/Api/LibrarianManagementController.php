@@ -9,7 +9,7 @@ use App\Models\User;
 use App\Rules\AvailableEmail;
 use App\Services\AccountProvisioner;
 use App\Services\ActivityLogService;
-use App\Support\QueueKicker;
+use App\Support\BackgroundMail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
@@ -78,23 +78,15 @@ class LibrarianManagementController extends Controller
             return $user;
         });
 
-        $mailSent = $this->sendSetupLink($user, $user->matricule);
-
-        // SMS « consultez votre e-mail » en arrière-plan, seulement si l'e-mail est parti.
-        if ($mailSent) {
-            $provisioner = app(AccountProvisioner::class);
-            QueueKicker::dispatch(static fn () => $provisioner->sendActivationSms($user));
-        }
+        // E-mail puis SMS « consultez votre e-mail » en arrière-plan : le bouton répond aussitôt.
+        $this->sendSetupLink($user, $user->matricule, $request->user(), withSms: true);
 
         ActivityLogService::log($request->user()->id, 'creation_bibliothecaire', $user->name, $user);
 
         return response()->json([
             'user' => $user->fresh(),
-            'mail_sent' => $mailSent,
-            'message' => $mailSent
-                ? "Bibliothécaire créé. Un lien de création du mot de passe a été envoyé à {$user->email}."
-                : 'Bibliothécaire créé, mais l’e-mail n’a pas pu être envoyé (serveur de messagerie injoignable). '
-                    . 'Utilisez « Renvoyer le lien » sur sa ligne dès que la connexion est rétablie.',
+            'mail_sent' => true,
+            'message' => "Bibliothécaire créé. Un lien de création du mot de passe a été envoyé à {$user->email}.",
         ], 201);
     }
 
@@ -111,19 +103,18 @@ class LibrarianManagementController extends Controller
             return response()->json(['message' => 'Ce bibliothécaire a déjà créé son mot de passe.'], 422);
         }
 
-        if (! $this->sendSetupLink($librarian, $librarian->matricule)) {
-            return response()->json([
-                'message' => 'L’e-mail n’a pas pu être envoyé : le serveur de messagerie est injoignable. Vérifiez la connexion Internet du serveur, puis réessayez.',
-            ], 503);
-        }
+        $this->sendSetupLink($librarian, $librarian->matricule, $request->user());
 
         ActivityLogService::log($request->user()->id, 'renvoi_lien_creation_mot_de_passe', $librarian->name, $librarian);
 
         return response()->json(['message' => "Le lien de création du mot de passe a été renvoyé à {$librarian->email}."]);
     }
 
-    /** Nouveau lien de création du mot de passe (remplace le précédent) envoyé par e-mail ; false si l'envoi échoue. */
-    private function sendSetupLink(User $user, ?string $matricule): bool
+    /**
+     * Nouveau lien de création du mot de passe (remplace le précédent), envoyé par e-mail en arrière-plan.
+     * Si l'envoi échoue, $admin reçoit une notification « E-mail non envoyé ».
+     */
+    private function sendSetupLink(User $user, ?string $matricule, User $admin, bool $withSms = false): void
     {
         $token = Str::random(64);
         \Illuminate\Support\Facades\DB::table('password_reset_tokens')->updateOrInsert(
@@ -149,20 +140,19 @@ class LibrarianManagementController extends Controller
             'footerNote' => 'Conservez précieusement votre numéro de compte.',
         ];
 
-        try {
-            Mail::send('emails.notice', $content, fn ($message) => $message
-                ->to($user->email)
-                ->subject('Votre compte Bibliothèque a été créé par l’administrateur'));
-
-            return true;
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::error('Envoi du lien de création du mot de passe (bibliothécaire) impossible.', [
-                'user_id' => $user->id,
-                'email' => $user->email,
-                'error' => $e->getMessage(),
-            ]);
-
-            return false;
-        }
+        $email = $user->email;
+        $provisioner = $withSms ? app(AccountProvisioner::class) : null;
+        BackgroundMail::send(
+            static function () use ($content, $email, $provisioner, $user) {
+                Mail::send('emails.notice', $content, fn ($message) => $message
+                    ->to($email)
+                    ->subject('Votre compte Bibliothèque a été créé par l’administrateur'));
+                // Le SMS renvoie vers l'e-mail : seulement s'il est bien parti.
+                $provisioner?->sendActivationSms($user);
+            },
+            $admin,
+            "Le lien de création du mot de passe n’a pas pu être envoyé à {$email} (serveur de messagerie injoignable). Utilisez « Renvoyer le lien » sur sa ligne dans Service Numérique.",
+            $user
+        );
     }
 }

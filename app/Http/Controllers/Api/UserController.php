@@ -7,6 +7,7 @@ use App\Models\AccountRequest;
 use App\Models\User;
 use App\Models\MemberRegistry;
 use App\Services\ActivityLogService;
+use App\Support\BackgroundMail;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -81,25 +82,24 @@ class UserController extends Controller
         }
 
         // Compte réactivé : nouveau lien de réinitialisation « création » (remplace le précédent).
-        if (! $this->sendCreationLink($user, 'Création de votre mot de passe', [
+        $this->sendCreationLink($user, 'Création de votre mot de passe', [
             'heading' => 'Création de votre mot de passe',
             'paragraphs' => [
                 "Bonjour {$user->name},",
                 'Voici un nouveau lien pour créer le mot de passe de votre compte.',
             ],
-        ])) {
-            return response()->json([
-                'message' => 'L’e-mail n’a pas pu être envoyé : le serveur de messagerie est injoignable. Vérifiez la connexion Internet du serveur, puis réessayez.',
-            ], 503);
-        }
+        ], $request->user());
 
         ActivityLogService::log($request->user()->id, 'renvoi_lien_creation_mot_de_passe', $user->name, $user);
 
         return response()->json(['message' => "Le lien de création du mot de passe a été renvoyé à {$user->email}."]);
     }
 
-    /** Nouveau lien de création du mot de passe (table des liens de réinitialisation) envoyé par e-mail ; false si l'envoi échoue. */
-    public function sendCreationLink(User $user, string $subject, array $content): bool
+    /**
+     * Nouveau lien de création du mot de passe (table des liens de réinitialisation), envoyé par e-mail
+     * en arrière-plan. Si l'envoi échoue, $notify (l'administrateur) reçoit une notification.
+     */
+    public function sendCreationLink(User $user, string $subject, array $content, ?User $notify = null): void
     {
         $token = Str::random(64);
         DB::table('password_reset_tokens')->updateOrInsert(
@@ -108,20 +108,19 @@ class UserController extends Controller
         );
         $url = rtrim(config('app.url'), '/').'/reinitialiser-mot-de-passe?token='.urlencode($token).'&email='.urlencode($user->email).'&type=creation'; // même page que la réinitialisation, avec le vocabulaire « créer »
 
-        try {
-            Mail::send('emails.notice', [
-                ...$content,
-                'buttonLabel' => 'Créer mon mot de passe',
-                'buttonUrl' => $url,
-                'note' => 'Ce lien est valable pendant ' . AccountRequest::SETUP_LINK_HOURS . ' heures.',
-            ], fn ($message) => $message->to($user->email)->subject($subject));
-        } catch (\Throwable $e) {
-            report($e);
-
-            return false;
-        }
-
-        return true;
+        $email = $user->email;
+        $data = [
+            ...$content,
+            'buttonLabel' => 'Créer mon mot de passe',
+            'buttonUrl' => $url,
+            'note' => 'Ce lien est valable pendant ' . AccountRequest::SETUP_LINK_HOURS . ' heures.',
+        ];
+        BackgroundMail::send(
+            static fn () => Mail::send('emails.notice', $data, fn ($message) => $message->to($email)->subject($subject)),
+            $notify,
+            "Le lien de création du mot de passe n’a pas pu être envoyé à {$email} (serveur de messagerie injoignable). Utilisez « Renvoyer le lien » depuis la gestion des utilisateurs.",
+            $user
+        );
     }
 
     /** Comptes membres (étudiants, enseignants, chercheurs), corbeille exclue, du plus récent au plus ancien. */
@@ -249,7 +248,7 @@ class UserController extends Controller
                 'Votre compte a été réactivé.',
                 'Vous pouvez maintenant créer votre mot de passe.',
             ],
-        ]);
+        ], $request->user());
 
         // Même forme que la liste : la fiche « Voir » affiche aussitôt le bouton de renvoi du lien.
         $user->setAttribute('awaiting_password', true);
@@ -341,12 +340,9 @@ class UserController extends Controller
 
         return response()->json(['message' => 'Utilisateur supprimé. Son numéro de compte reste conservé dans l’historique et ne sera jamais réattribué.']);
     }
+    // E-mail d'information en arrière-plan : un échec est journalisé sans ralentir ni bloquer l'action.
     private function sendMail(string $email, string $subject, array $content): void
     {
-        try {
-            Mail::send('emails.notice', $content, fn ($message) => $message->to($email)->subject($subject));
-        } catch (\Throwable $e) {
-            report($e);
-        }
+        BackgroundMail::send(static fn () => Mail::send('emails.notice', $content, fn ($message) => $message->to($email)->subject($subject)));
     }
 }

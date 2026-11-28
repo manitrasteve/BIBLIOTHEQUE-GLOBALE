@@ -355,12 +355,16 @@ test('un compte sans demande restauré perd son ancien mot de passe et reçoit u
 });
 
 test('la restauration signale un e-mail qui n’est pas parti', function () {
-    Sanctum::actingAs(secondAdmin());
+    Sanctum::actingAs($admin = secondAdmin());
     $user = User::factory()->create(['role' => 'etudiant', 'is_active' => true]);
     $this->deleteJson("/api/users/{$user->id}", ['reason' => 'x'])->assertOk();
 
+    // L'e-mail part en arrière-plan : l'échec est signalé à l'administrateur par notification.
     Mail::shouldReceive('send')->andThrow(new RuntimeException('smtp'));
-    $this->postJson("/api/trash/users/{$user->id}/restore")->assertOk()->assertJsonPath('mail_sent', false);
+    $this->postJson("/api/trash/users/{$user->id}/restore")->assertOk();
+
+    expect(AppNotification::where('user_id', $admin->id)->where('type', 'envoi_email_echoue')
+        ->where('message', 'like', "%{$user->email}%")->exists())->toBeTrue();
 });
 
 test('un compte restauré, inactif mais avec un lien valide, reçoit le rappel', function () {

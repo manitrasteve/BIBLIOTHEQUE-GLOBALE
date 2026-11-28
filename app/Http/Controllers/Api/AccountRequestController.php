@@ -11,6 +11,7 @@ use App\Services\AccountProvisioner;
 use App\Services\ActivityLogService;
 use App\Services\NotificationService;
 use App\Support\AccountRequestRules as Rules;
+use App\Support\BackgroundMail;
 use App\Support\QueueKicker;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -1341,21 +1342,15 @@ class AccountRequestController extends Controller
             'setup_expires_at' => now()->addHours(AccountRequest::SETUP_LINK_HOURS),
         ]);
 
-        // Envoi immédiat (et non en file) : un seul e-mail, demandé explicitement ; l'administrateur
-        // doit savoir s'il est réellement parti, pour ne pas croire à tort que le lien a été reçu.
-        try {
-            $this->provisioner->sendSetupMail($createdUser, $accountRequest, $token, 'Création de votre mot de passe', 'new_link', $createdUser->email);
-        } catch (\Throwable $e) {
-            \Illuminate\Support\Facades\Log::error('Renvoi du lien de création du mot de passe impossible.', [
-                'account_request_id' => $accountRequest->id,
-                'email' => $accountRequest->email,
-                'error' => $e->getMessage(),
-            ]);
-
-            return response()->json([
-                'message' => 'L’e-mail n’a pas pu être envoyé : le serveur de messagerie est injoignable. Vérifiez la connexion Internet du serveur, puis réessayez.',
-            ], 503);
-        }
+        // Envoi en arrière-plan : le bouton répond aussitôt. Si l'e-mail ne part pas, la personne
+        // qui a demandé le renvoi reçoit une notification, pour ne pas croire à tort qu'il a été reçu.
+        $provisioner = $this->provisioner;
+        BackgroundMail::send(
+            static fn () => $provisioner->sendSetupMail($createdUser, $accountRequest, $token, 'Création de votre mot de passe', 'new_link', $createdUser->email),
+            $admin,
+            "Le lien de création du mot de passe n’a pas pu être renvoyé à {$createdUser->email} (serveur de messagerie injoignable). Réessayez « Renvoyer le lien ».",
+            $accountRequest
+        );
 
         ActivityLogService::log(
             $admin->id,
@@ -1561,42 +1556,22 @@ class AccountRequestController extends Controller
 
         ActivityLogService::log($admin->id, 'creation_compte', "{$result['user']->name} — {$result['user']->role}", $result['user']);
 
-        /**
-         * Envoi du lien de création du mot de passe.
-         */
-        try {
-            $this->provisioner->sendSetupMail($result['user'], $result['request'], $result['token'], 'Votre compte a été créé - création du mot de passe', 'created');
-        } catch (\Throwable $e) {
-
-            /**
-             * Important : le compte reste créé même si
-             * l'e-mail échoue.
-             *
-             * On enregistre l'erreur dans le fichier Laravel
-             * pour pouvoir diagnostiquer le problème.
-             */
-            \Illuminate\Support\Facades\Log::error(
-                'Erreur lors de l\'envoi du mail de création de mot de passe.',
-                [
-                    'user_id' => $result['user']->id,
-                    'email' => $result['user']->email,
-                    'error' => $e->getMessage(),
-                ]
-            );
-
-            return response()->json([
-                'message' =>
-                    'Le compte a été créé, mais l’e-mail de création du mot de passe n’a pas pu être envoyé (serveur de messagerie injoignable). '
-                    . 'Renvoyez le lien depuis « Comptes à valider » avec le bouton « Renvoyer le lien ».',
-                'user' => $result['user'],
-                'mail_sent' => false,
-            ], 201);
-        }
-
-        // SMS « consultez votre e-mail » en arrière-plan : l'appel au fournisseur ne ralentit pas le bouton.
+        // Lien de création du mot de passe puis SMS « consultez votre e-mail », en arrière-plan :
+        // l'envoi SMTP (plusieurs secondes) ne bloque plus le bouton « Créer ». Le SMS ne part que
+        // si l'e-mail est parti ; en cas d'échec, l'administrateur reçoit une notification.
         $provisioner = $this->provisioner;
         $user = $result['user'];
-        $this->queueMail(static fn () => $provisioner->sendActivationSms($user));
+        $setupRequest = $result['request'];
+        $token = $result['token'];
+        BackgroundMail::send(
+            static function () use ($provisioner, $user, $setupRequest, $token) {
+                $provisioner->sendSetupMail($user, $setupRequest, $token, 'Votre compte a été créé - création du mot de passe', 'created');
+                $provisioner->sendActivationSms($user);
+            },
+            $admin,
+            "Le lien de création du mot de passe n’a pas pu être envoyé à {$user->email} (serveur de messagerie injoignable). Utilisez « Renvoyer le lien » dans Comptes à valider.",
+            $setupRequest
+        );
 
         return response()->json([
             'message' =>
