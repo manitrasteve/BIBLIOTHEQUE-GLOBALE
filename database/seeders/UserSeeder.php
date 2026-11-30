@@ -14,7 +14,7 @@ class UserSeeder extends Seeder
         $centrale = Library::where('name', 'Bibliothèque Centrale')->first();
 
         User::firstOrCreate(
-            ['email' => 'admin@bm-mahajanga.mg'],
+            ['email' => 'admin@gmail.com'],
             [
                 'name' => 'Administrateur BM',
                 'password' => Hash::make('password'),
@@ -25,7 +25,7 @@ class UserSeeder extends Seeder
         );
 
         User::firstOrCreate(
-            ['email' => 'bibliothecaire@bm-mahajanga.mg'],
+            ['email' => 'bibliothecaire@gmail.com'],
             [
                 'name' => 'Bibliothécaire Central',
                 'password' => Hash::make('password'),
@@ -36,7 +36,7 @@ class UserSeeder extends Seeder
         );
 
         User::firstOrCreate(
-            ['email' => 'etudiant@bm-mahajanga.mg'],
+            ['email' => 'etudiant@gmail.com'],
             [
                 'name' => 'Steve Nomenjanahary',
                 'password' => Hash::make('password'),
