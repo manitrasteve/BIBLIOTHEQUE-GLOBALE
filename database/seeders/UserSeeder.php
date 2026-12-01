@@ -27,7 +27,8 @@ class UserSeeder extends Seeder
         User::firstOrCreate(
             ['email' => 'bibliothecaire@gmail.com'],
             [
-                'name' => 'Bibliothécaire Central',
+                'name' => 'RABE Njara',
+                'gender' => 'feminin',
                 'password' => Hash::make('password'),
                 'role' => 'bibliothecaire',
                 'library_id' => $centrale?->id,
