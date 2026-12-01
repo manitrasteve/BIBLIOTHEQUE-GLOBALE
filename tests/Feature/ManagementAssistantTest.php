@@ -259,3 +259,21 @@ test('les appels du RAG existant ne sont pas modifiés : aucune option d\'outil 
     $payload = Http::recorded()[0][0]->data();
     expect($text)->toBe('Réponse de document.')->and($payload)->not->toHaveKey('tools')->not->toHaveKey('toolConfig');
 });
+
+test('bibliothécaire et mouvements des membres : réponse claire « réservée à l’administrateur », sans second appel', function () {
+    $w = assistantSetup();
+    stubGeminiReplies(geminiCall('activite_membres_reservee', ['motif' => 'consultations de la semaine']));
+
+    $result = assistant()->ask($w->librarian, 'Qui a consulté des documents cette semaine ?');
+
+    expect($result['answer'])->toContain("réservée à l'administrateur")->not->toContain('sort de ce domaine')
+        ->and($result['data'])->toBe([])
+        ->and($result['tools'][0]['outil'])->toBe('activite_membres_reservee');
+    Http::assertSentCount(1);
+
+    // L'outil n'est proposé qu'au bibliothécaire : l'administrateur, lui, consulte réellement ces mouvements.
+    $librarianTools = collect((new \App\Services\Assistant\AssistantTools(\App\Services\Assistant\AssistantScope::for($w->librarian)))->declarations())->pluck('name');
+    $adminTools = collect((new \App\Services\Assistant\AssistantTools(\App\Services\Assistant\AssistantScope::for($w->admin)))->declarations())->pluck('name');
+    expect($librarianTools)->toContain('activite_membres_reservee')->not->toContain('rechercher_activite_membres')
+        ->and($adminTools)->not->toContain('activite_membres_reservee');
+});

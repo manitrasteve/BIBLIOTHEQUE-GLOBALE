@@ -95,9 +95,9 @@ class ManagementAssistantService
                         : $this->result("Je n'ai pas pu formuler de réponse. Reformulez votre question.", $used, $data, $model, false);
                 }
 
-                // Question hors du domaine : refus immédiat, sans second appel à Gemini.
-                if ($this->onlyOutOfDomain($reply['function_calls'])) {
-                    return $this->result($this->outOfDomainMessage($scope), [['outil' => 'question_hors_domaine', 'criteres' => []]], [], $model, true);
+                // Question hors du domaine ou réservée à l'administrateur : refus immédiat, sans second appel à Gemini.
+                if ($refusal = $this->refusal($reply['function_calls'], $scope)) {
+                    return $this->result($refusal['message'], [['outil' => $refusal['outil'], 'criteres' => []]], [], $model, true);
                 }
 
                 // Le contenu du modèle est renvoyé tel quel (signature de réflexion incluse).
@@ -191,12 +191,11 @@ class ManagementAssistantService
         ]);
         $model = $reply['model'];
 
-        // Question hors du domaine : refus immédiat, sans second appel à Gemini.
-        if ($this->onlyOutOfDomain($reply['function_calls'])) {
-            $message = $this->outOfDomainMessage($scope);
-            $onDelta($message);
+        // Question hors du domaine ou réservée à l'administrateur : refus immédiat, sans second appel à Gemini.
+        if ($refusal = $this->refusal($reply['function_calls'], $scope)) {
+            $onDelta($refusal['message']);
 
-            return $this->result($message, [['outil' => 'question_hors_domaine', 'criteres' => []]], [], $model, true);
+            return $this->result($refusal['message'], [['outil' => $refusal['outil'], 'criteres' => []]], [], $model, true);
         }
 
         $runTools($reply);
@@ -248,10 +247,25 @@ class ManagementAssistantService
         return $this->result($answer, $used, $data, $model, true);
     }
 
-    /** Vrai si Gemini n'a demandé que l'outil de refus (question sans rapport avec le domaine de l'assistant). */
-    private function onlyOutOfDomain(array $calls): bool
+    /**
+     * Refus sans données quand Gemini n'a demandé qu'un outil de refus : question hors domaine, ou
+     * (bibliothécaire) mouvements des membres, réservés à l'administrateur.
+     *
+     * @return array{outil: string, message: string}|null
+     */
+    private function refusal(array $calls, AssistantScope $scope): ?array
     {
-        return $calls !== [] && collect($calls)->every(fn ($c) => ($c['name'] ?? null) === 'question_hors_domaine');
+        $names = collect($calls)->pluck('name')->unique();
+
+        if ($names->count() !== 1) {
+            return null;
+        }
+
+        return match ($names->first()) {
+            'question_hors_domaine' => ['outil' => 'question_hors_domaine', 'message' => $this->outOfDomainMessage($scope)],
+            'activite_membres_reservee' => ['outil' => 'activite_membres_reservee', 'message' => "Cette information est réservée à l'administrateur : l'activité des membres (consultations, connexions, recherches, favoris, questions posées à l'assistant documentaire) ne fait pas partie du périmètre du bibliothécaire. Je peux en revanche vous renseigner sur les documents et sur l'historique du travail de gestion."],
+            default => null,
+        };
     }
 
     private function outOfDomainMessage(AssistantScope $scope): string
@@ -323,7 +337,7 @@ TON DOMAINE (et RIEN d'autre) : le travail de bibliothécaire.
 - l'historique de chaque livre ou document : ajout, modification (avant/après), publication, programmation, archivage, suppression, restauration, dépôts d'enseignants — qui, quoi, quand ;
 - l'historique du travail de gestion : ses propres actions (mon_historique) et celles de l'équipe de gestion (rechercher_actions) ;
 - les bibliothèques et les collègues bibliothécaires, seulement quand c'est utile à ce travail.
-Les mouvements des membres (consultations, connexions, recherches, favoris, questions IA) relèvent de l'administrateur : réponds que cette information lui est réservée.
+Les mouvements des membres (qui a consulté ou lu un document, consultations, connexions, recherches, favoris, questions IA) relèvent de l'administrateur : appelle activite_membres_reservee (et non question_hors_domaine).
 TXT;
             $extra = '';
         }

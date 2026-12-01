@@ -151,7 +151,13 @@ class AssistantTools
                     'membre' => $string('Nom (ou partie du nom) du membre concerné.'),
                     'document' => $string('Titre (ou partie) du document concerné (consultation, question IA, favori).'),
                 ] + $library + $dates],
-            ]] : []),
+            ]] : [[
+                // Bibliothécaire : la question est bien dans le monde de la bibliothèque, mais réservée à
+                // l'administrateur. Sans cet outil, le modèle choisissait « hors domaine » et le refus était vague.
+                'name' => 'activite_membres_reservee',
+                'description' => "À utiliser pour toute question sur l'activité ou les mouvements des MEMBRES (étudiants, enseignants, chercheurs) : qui a consulté ou lu un document, nombre de consultations, connexions des membres, recherches dans le catalogue, favoris, questions posées à l'assistant documentaire. Cette information est réservée à l'administrateur.",
+                'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Mouvement des membres demandé.')]],
+            ]]),
             [
                 'name' => 'aucune_donnee_necessaire',
                 'description' => 'À utiliser UNIQUEMENT pour une salutation, un remerciement ou une question sur ce que l\'assistant sait faire. Interdit dès que la question porte sur des documents, bibliothèques, actions ou utilisateurs.',
@@ -184,6 +190,7 @@ class AssistantTools
                 'rechercher_activite_membres' => $this->rechercherActiviteMembres($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
                 'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
+                'activite_membres_reservee' => ['hors_perimetre' => true, 'message' => "Les mouvements des membres sont réservés à l'administrateur."],
                 default => ['erreur' => "Outil inconnu : {$name}."],
             };
         } catch (InvalidToolArguments $e) {
