@@ -67,8 +67,9 @@ test('un outil demandé pendant le flux est exécuté avant la réponse', functi
     expect(json_encode(Http::recorded()[2][0]->data()['contents'], JSON_UNESCAPED_UNICODE))->toContain('"statut":"publie"')->toContain('functionResponse');
 });
 
-test('l\'assistant des documents demande une réflexion réduite à Gemini', function () {
-    config(['services.gemini.key' => 'test-key', 'services.gemini.thinking_level' => 'low']);
+test('l\'assistant des documents demande une réflexion réduite à un modèle Flash complet', function () {
+    // Modèle non « lite » : les modèles lite ne reçoivent aucune consigne de réflexion (ReadingAssistantScopeTest).
+    config(['services.gemini.key' => 'test-key', 'services.gemini.model' => 'gemini-flash-latest', 'services.gemini.fast_model' => null, 'services.gemini.thinking_level' => 'low']);
     $document = Document::factory()->create(['status' => 'publie', 'access_level' => 'public']);
     DocumentChunk::create(['document_id' => $document->id, 'page_number' => 1, 'chunk_index' => 0, 'content' => str_repeat('La photosynthèse transforme la lumière en énergie chimique. ', 5), 'embedding' => [0.1, 0.2]]);
 

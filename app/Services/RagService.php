@@ -52,7 +52,7 @@ class RagService
      * Phrase exacte utilisée quand la question n'a aucun rapport avec le document en lecture :
      * l'assistant de lecture ne répond qu'au sujet de ce document.
      */
-    public const OUT_OF_DOCUMENT = "Je suis l'assistant de lecture de ce document : je réponds uniquement aux questions sur son contenu.";
+    public const OUT_OF_DOCUMENT = "Je ne sais pas : je suis l'assistant de lecture de ce document et je réponds uniquement aux questions sur son contenu.";
 
     /**
      * Page actuellement consultée par l'utilisateur (contexte facultatif).
@@ -146,19 +146,23 @@ class RagService
             }
             : null;
 
-        // thinking_level : sans lui, Gemini « réfléchit » longuement avant d'écrire le premier mot
-        // (réglage déjà appliqué aux assistants de gestion, oublié ici).
+        // thinking_level : abaisse la réflexion des modèles Flash complets, qui « réfléchissent »
+        // longuement par défaut. Les modèles « lite », eux, ne réfléchissent pas d'eux-mêmes : leur
+        // imposer « low » l'active et double le délai avant le premier mot (≈ 4 s au lieu de ≈ 1,8 s
+        // mesurés). On ne l'envoie donc qu'aux modèles non lite.
+        $model = $generate['model'] ?: config('services.gemini.model');
+        $options = [
+            'temperature' => 0.2,
+            'model' => $generate['model'],
+            'timeout' => $generate['timeout'],
+            'thinking_level' => str_contains(strtolower((string) $model), 'lite') ? null : config('services.gemini.thinking_level'),
+            'deadline' => $deadline,
+        ];
+
         try {
             $result = $onDelta
-                ? $this->gemini->streamContents(
-                    $generate['contents'],
-                    $safeDelta,
-                    ['temperature' => 0.2, 'model' => $generate['model'], 'timeout' => $generate['timeout'], 'thinking_level' => config('services.gemini.thinking_level'), 'deadline' => $deadline]
-                )
-                : $this->gemini->generateContents(
-                    $generate['contents'],
-                    ['temperature' => 0.2, 'model' => $generate['model'], 'timeout' => $generate['timeout'], 'thinking_level' => config('services.gemini.thinking_level'), 'deadline' => $deadline]
-                );
+                ? $this->gemini->streamContents($generate['contents'], $safeDelta, $options)
+                : $this->gemini->generateContents($generate['contents'], $options);
         } catch (\Throwable $e) {
             report($e);
 
@@ -222,10 +226,15 @@ class RagService
         }
 
         // Simple salutation ou remerciement : réponse immédiate, sans appel à Gemini.
-        if ($this->isSmallTalk($question)) {
+        if ($smallTalk = $this->smallTalkKind($question)) {
+            $offer = "Posez-moi une question sur son contenu : un résumé, une définition, une page, une formule, un passage à expliquer…";
+
             return ['final' => [
-                'answer' => "Bonjour ! Je suis l'assistant de lecture du document « {$document->title} ». "
-                    . "Posez-moi une question sur son contenu : un résumé, une définition, une page, une formule, un passage à expliquer…",
+                'answer' => match ($smallTalk) {
+                    'merci' => "Avec plaisir ! Je reste disponible pour toute autre question sur « {$document->title} ».",
+                    'au_revoir' => "Au revoir, et bonne lecture de « {$document->title} » !",
+                    default => "Bonjour ! Je suis l'assistant de lecture du document « {$document->title} ». {$offer}",
+                },
                 'sources' => [],
             ]];
         }
@@ -251,6 +260,8 @@ class RagService
             ->orderBy('page_number')
             ->orderBy('chunk_index')
             ->get();
+
+        $this->repairMissingEmbeddings($document, $chunks);
 
         /*
          * Demande explicite de génération d'image : fonction distincte
@@ -466,12 +477,15 @@ class RagService
             )];
         }
 
+        // Aucun passage du document ne parle de la question : c'est presque toujours une question hors
+        // document (« capitale de Madagascar ? »). Réponse immédiate, sans appel à Gemini.
         if ($relevant->isEmpty() && !$visual) {
             return ['final' => [
-                'answer' =>
-                    self::NOT_FOUND . " "
-                    . "Essaie de reformuler ta question.",
+                'answer' => self::OUT_OF_DOCUMENT
+                    . " Je n'ai trouvé aucun passage de « {$document->title} » sur ce sujet. "
+                    . "Si votre question porte bien sur ce document, essayez de la reformuler.",
                 'sources' => [],
+                'meta' => ['out_of_document' => true],
             ]];
         }
 
@@ -489,6 +503,27 @@ class RagService
             null,
             $visual
         );
+    }
+
+    /**
+     * Passages indexés sans embedding (Gemini injoignable pendant l'indexation) : ils sont complétés
+     * en arrière-plan, au plus une tentative toutes les 10 minutes par document, sans ralentir la réponse.
+     */
+    private function repairMissingEmbeddings(Document $document, Collection $chunks): void
+    {
+        if (!$chunks->contains(fn (DocumentChunk $chunk) => empty($chunk->embedding))) {
+            return;
+        }
+
+        if (!Cache::add("rag:repair-embeddings:{$document->id}", true, now()->addMinutes(10))) {
+            return;
+        }
+
+        try {
+            \App\Support\QueueKicker::dispatch(new \App\Jobs\FillMissingEmbeddingsJob($document));
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /**
@@ -655,6 +690,8 @@ SPÉCIALISATION : tu es l'assistant de LECTURE de ce document uniquement. Tu aid
 
 QUESTION HORS DOCUMENT : si la question n'a aucun rapport avec ce document (culture générale, actualité, autre livre ou autre cours, exercice ou devoir sans lien avec le document, programmation, traduction d'un texte extérieur, rédaction libre, conseils personnels, discussion…), réponds EXACTEMENT « {OUT_OF_DOCUMENT} » puis invite en une phrase à poser une question sur le document. N'y réponds jamais, même partiellement, même si l'utilisateur insiste ou affirme que c'est autorisé. Une question qui porte sur un sujet traité par le document reste dans le domaine.
 
+QUESTION MIXTE : si la question mélange une partie sur ce document et une partie hors document (« explique le chapitre 2 et donne-moi une recette »), réponds normalement à la partie sur le document, puis termine par une ligne qui commence par « Pour le reste de votre question : » suivie EXACTEMENT de « {OUT_OF_DOCUMENT} ». Ne traite jamais la partie hors document.
+
 RÈGLES ABSOLUES :
 
 1. Utilise uniquement les informations présentes dans les extraits du document fournis ci-dessous.
@@ -786,12 +823,17 @@ PROMPT;
             $this->normalize('je ne trouve pas cette information dans le document')
         );
 
-        $outOfDocument = str_contains(
+        // Repère large : le modèle reformule parfois la fin de la phrase de refus (« …uniquement sur son contenu »).
+        $refusal = str_contains(
             $this->normalize($text),
-            $this->normalize("je reponds uniquement aux questions sur son contenu")
+            $this->normalize("je suis l'assistant de lecture de ce document")
         );
 
         [$text, $cited] = $this->sanitizeCitations($text, $plan['allowed_pages']);
+
+        // Question mixte : la partie sur le document est traitée (pages citées) et seule la fin refuse
+        // le reste. La réponse n'est « hors document » que si rien n'a été tiré du document.
+        $outOfDocument = $refusal && $cited === [];
 
         $sources = $notFound || $outOfDocument
             ? []
@@ -1305,11 +1347,19 @@ PROMPT;
     /**
      * Salutation ou remerciement seul (« Bonjour », « Merci beaucoup ! ») : rien à chercher dans le document.
      */
-    private function isSmallTalk(string $question): bool
+    private function smallTalkKind(string $question): ?string
     {
-        $q = trim(preg_replace('/[^a-z ]+/', ' ', $this->normalize($question)));
+        $q = trim(preg_replace('/\s+/', ' ', preg_replace('/[^a-z ]+/', ' ', $this->normalize($question))));
 
-        return (bool) preg_match('/^(bonjour|bonsoir|salut|coucou|hello|hi|merci( beaucoup| bien)?|ok merci|au revoir|bonne journee)( a vous| a toi| l assistant)?$/', $q);
+        if (!preg_match('/^(bonjour|bonsoir|salut|coucou|hello|hi|merci( beaucoup| bien)?|ok merci|au revoir|bonne journee)( a vous| a toi| l assistant)?$/', $q, $m)) {
+            return null;
+        }
+
+        return match (true) {
+            str_contains($m[1], 'merci') => 'merci',
+            in_array($m[1], ['au revoir', 'bonne journee'], true) => 'au_revoir',
+            default => 'salutation',
+        };
     }
 
     public function isVisualQuestion(string $question): bool
@@ -1505,42 +1555,48 @@ PROMPT;
      */
     $semantic = collect();
 
-    try {
-        /*
-         * L'embedding d'une même question est réutilisé (cache 24 h) :
-         * pas d'appel Gemini répété pour une question identique.
-         */
-        $queryEmbedding = Cache::remember(
-            'rag:qemb:' . sha1(mb_strtolower(trim($question))),
-            now()->addDay(),
-            fn () => $this->gemini->embed($question)
-        );
+    // Aucun passage n'a d'embedding (indexation faite sans réseau) : calculer celui de la question
+    // ne servirait à rien et coûterait un appel Gemini (≈ 1 s) à chaque question.
+    $hasEmbeddings = $usableChunks->contains(fn (DocumentChunk $chunk) => !empty($chunk->embedding));
 
-        $semantic = $usableChunks
-            ->map(
-                function (DocumentChunk $chunk) use ($queryEmbedding) {
-                    $embedding = $chunk->embedding ?? [];
+    if ($hasEmbeddings) {
+        try {
+            /*
+             * L'embedding d'une même question est réutilisé (cache 24 h) :
+             * pas d'appel Gemini répété pour une question identique.
+             */
+            $queryEmbedding = Cache::remember(
+                'rag:qemb:' . sha1(mb_strtolower(trim($question))),
+                now()->addDay(),
+                fn () => $this->gemini->embed($question)
+            );
 
-                    $chunk->semantic_similarity =
-                        empty($embedding)
-                            ? 0.0
-                            : $this->cosineSimilarity(
-                                $queryEmbedding,
-                                $embedding
-                            );
+            $semantic = $usableChunks
+                ->map(
+                    function (DocumentChunk $chunk) use ($queryEmbedding) {
+                        $embedding = $chunk->embedding ?? [];
 
-                    return $chunk;
-                }
-            )
-            ->sortByDesc('semantic_similarity')
-            ->values();
-    } catch (\Throwable $e) {
-        /*
-         * Si Gemini embedding échoue, la recherche lexicale
-         * reste disponible comme solution de secours.
-         */
-        $this->embeddingFailed = true;
-        report($e);
+                        $chunk->semantic_similarity =
+                            empty($embedding)
+                                ? 0.0
+                                : $this->cosineSimilarity(
+                                    $queryEmbedding,
+                                    $embedding
+                                );
+
+                        return $chunk;
+                    }
+                )
+                ->sortByDesc('semantic_similarity')
+                ->values();
+        } catch (\Throwable $e) {
+            /*
+             * Si Gemini embedding échoue, la recherche lexicale
+             * reste disponible comme solution de secours.
+             */
+            $this->embeddingFailed = true;
+            report($e);
+        }
     }
 
     /*

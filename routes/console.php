@@ -51,3 +51,15 @@ Artisan::command('sms:test {telephone : Numéro malgache, ex. 0341234567}', func
         ? 'SMS envoyé via Mapi.'
         : 'Pilote « '.config('services.sms.driver').' » : aucun SMS réel (voir storage/logs/laravel.log). Mettez SMS_DRIVER=mapi dans .env.');
 })->purpose('Envoie un SMS de test pour vérifier la configuration Mapi');
+
+// Embeddings restés vides (Gemini injoignable pendant l'indexation) : sans eux, l'assistant de lecture
+// ne trouve les passages que par mots-clés. Aussi lancé tout seul en arrière-plan à la première question.
+Artisan::command('documents:completer-embeddings', function (\App\Services\DocumentIngestionService $ingestion) {
+    $documents = \App\Models\Document::whereHas('chunks', fn ($q) => $q->whereNull('embedding')->orWhere('embedding', '[]'))->get();
+
+    foreach ($documents as $document) {
+        $this->info("#{$document->id} {$document->title} : " . $ingestion->fillMissingEmbeddings($document) . ' passage(s) complété(s).');
+    }
+
+    $this->info($documents->isEmpty() ? 'Aucun embedding manquant.' : 'Terminé.');
+})->purpose('Calcule les embeddings manquants des passages indexés pour l\'assistant de lecture');

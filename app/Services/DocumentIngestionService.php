@@ -24,6 +24,15 @@ class DocumentIngestionService
     // Nombre de chunks envoyés par requête d'embedding groupée à Gemini.
     private const EMBED_BATCH_SIZE = 20;
 
+    // Essais d'un lot refusé pour quota dépassé (429), chacun après le délai indiqué par Gemini.
+    private const QUOTA_RETRIES = 4;
+
+    // Temps total accordé aux attentes de quota (sous les 600 s des tâches) ; au-delà, les passages
+    // restants sont enregistrés sans embedding et complétés plus tard (FillMissingEmbeddingsJob).
+    private const QUOTA_BUDGET_SECONDS = 480;
+
+    private float $quotaDeadline = 0.0;
+
     public function __construct(
         private readonly PdfTextExtractor $extractor,
         private readonly GeminiClient $gemini,
@@ -72,6 +81,7 @@ class DocumentIngestionService
         // s'exécute pendant l'envoi du document : sans cela, la limite PHP (120 s) interrompait la
         // requête alors que le document était déjà créé (erreur affichée, puis doublon au réessai).
         @set_time_limit(600);
+        $this->quotaDeadline = microtime(true) + self::QUOTA_BUDGET_SECONDS;
 
         $rows = [];
 
@@ -79,7 +89,7 @@ class DocumentIngestionService
             $texts = array_map(fn (array $c) => $c['content'], $batch);
 
             try {
-                $embeddings = $this->gemini->batchEmbed($texts);
+                $embeddings = $this->batchEmbedWithinQuota($texts);
             } catch (Throwable $e) {
                 Log::error("Calcul des embeddings Gemini échoué pour le document #{$document->id} : " . $e->getMessage());
                 // On continue quand même l'ingestion sans embedding pour ces chunks
@@ -106,6 +116,69 @@ class DocumentIngestionService
                 $document->chunks()->create($row);
             }
         });
+    }
+
+    /**
+     * Calcule les embeddings restés vides (Gemini injoignable pendant l'indexation), sans redécouper
+     * le PDF. Sans eux, la recherche par le sens est inopérante : seuls les mots-clés trouvent des
+     * passages. S'arrête au premier lot en échec (réseau toujours coupé) ; retourne le nombre complété.
+     */
+    public function fillMissingEmbeddings(Document $document): int
+    {
+        @set_time_limit(600);
+        $this->quotaDeadline = microtime(true) + self::QUOTA_BUDGET_SECONDS;
+
+        $filled = 0;
+
+        $document->chunks()
+            ->where(fn ($q) => $q->whereNull('embedding')->orWhere('embedding', '[]'))
+            ->orderBy('id')
+            ->chunkById(self::EMBED_BATCH_SIZE, function ($chunks) use ($document, &$filled) {
+                try {
+                    $embeddings = $this->batchEmbedWithinQuota($chunks->pluck('content')->all());
+                } catch (Throwable $e) {
+                    Log::warning("Embeddings toujours indisponibles pour le document #{$document->id} : " . $e->getMessage());
+
+                    return false;
+                }
+
+                foreach ($chunks->values() as $i => $chunk) {
+                    if (!empty($embeddings[$i])) {
+                        $chunk->update(['embedding' => $embeddings[$i]]);
+                        $filled++;
+                    }
+                }
+            });
+
+        return $filled;
+    }
+
+    /**
+     * Embeddings d'un lot, en respectant le quota gratuit de Gemini (≈ 100 passages par minute) :
+     * au-delà, Gemini répond 429 avec « Please retry in 52s ». On attend ce délai puis on réessaie,
+     * sinon tout document de plus de ~100 passages finissait indexé à moitié sans embedding.
+     * Appelé seulement en arrière-plan (indexation, réparation) : l'attente ne bloque personne.
+     */
+    private function batchEmbedWithinQuota(array $texts): array
+    {
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return $this->gemini->batchEmbed($texts);
+            } catch (Throwable $e) {
+                if ($attempt >= self::QUOTA_RETRIES || !str_contains($e->getMessage(), 'HTTP 429')) {
+                    throw $e;
+                }
+
+                $wait = preg_match('/retry in ([\d.]+)\s*s/i', $e->getMessage(), $m) ? (int) ceil((float) $m[1]) : 60;
+                $wait = min(max($wait, 1), 90) + 1;
+
+                if (microtime(true) + $wait > $this->quotaDeadline) {
+                    throw $e;
+                }
+
+                \Illuminate\Support\Sleep::for($wait)->seconds();
+            }
+        }
     }
 
     /**
