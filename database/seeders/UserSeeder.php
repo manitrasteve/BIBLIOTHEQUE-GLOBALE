@@ -21,6 +21,9 @@ class UserSeeder extends Seeder
                 'role' => 'administrateur',
                 'library_id' => $centrale?->id,
                 'is_active' => true,
+                // Mot de passe déjà défini : sans cette date, le compte passe pour une invitation non acceptée
+                // (badge « Mot de passe non créé », lien « oublié » valable 72 h, réactivation possible par ce lien).
+                'password_set_at' => now(),
             ]
         );
 
@@ -33,6 +36,7 @@ class UserSeeder extends Seeder
                 'role' => 'bibliothecaire',
                 'library_id' => $centrale?->id,
                 'is_active' => true,
+                'password_set_at' => now(),
             ]
         );
 
@@ -44,6 +48,7 @@ class UserSeeder extends Seeder
                 'role' => 'etudiant',
                 'library_id' => $centrale?->id,
                 'is_active' => true,
+                'password_set_at' => now(),
             ]
         );
 
