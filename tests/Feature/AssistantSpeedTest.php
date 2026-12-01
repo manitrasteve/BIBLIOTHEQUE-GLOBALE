@@ -20,7 +20,8 @@ function speedText(string $text): array
 
 function speedAdmin(): User
 {
-    config(['services.gemini.key' => 'test-key', 'services.gemini.thinking_level' => 'low']);
+    // Modèle Flash complet : la réflexion réduite ne concerne que lui (jamais envoyée à un modèle lite).
+    config(['services.gemini.key' => 'test-key', 'services.gemini.model' => 'gemini-flash-latest', 'services.gemini.thinking_level' => 'low']);
 
     return User::factory()->create(['role' => 'administrateur', 'is_active' => true]);
 }
@@ -149,4 +150,33 @@ test('chaque assistant reçoit les consignes de son propre domaine', function ()
         ->and($librarianSystem)->toContain('le travail de bibliothécaire')->toContain('gestion des livres')
         ->and($librarianSystem)->not->toContain('rechercher_activite_membres')
         ->and(Http::recorded()[0][0]->data()['generationConfig']['maxOutputTokens'])->toBe(2048);
+});
+
+test('assistant de gestion sur un modèle lite : aucune consigne de réflexion, à aucun tour', function () {
+    $admin = speedAdmin();
+    config(['services.gemini.model' => 'gemini-flash-lite-latest']);
+    Document::factory()->count(2)->create(['status' => 'brouillon']);
+
+    Http::fake([
+        '*:streamGenerateContent*' => Http::response(speedSse(speedText('2 brouillons.')), 200, ['Content-Type' => 'text/event-stream']),
+        '*:generateContent*' => Http::response(speedCall('compter_documents', ['statut' => 'brouillon'])),
+    ]);
+    Sanctum::actingAs($admin);
+
+    $this->post('/api/assistant/admin/stream', ['question' => 'Combien de brouillons ?'])->assertOk()->streamedContent();
+
+    expect(Http::recorded())->toHaveCount(2);
+    foreach (Http::recorded() as [$request]) {
+        expect($request->data()['generationConfig'] ?? [])->not->toHaveKey('thinkingConfig');
+    }
+});
+
+test('les modèles de secours par défaut commencent par les modèles lite (les plus rapides)', function () {
+    $defaults = array_map('trim', explode(',', 'gemini-flash-lite-latest,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-latest,gemini-3.8-flash'));
+    $config = file_get_contents(config_path('services.php'));
+
+    expect($config)->toContain(implode(',', $defaults));
+    foreach (array_slice($defaults, 0, 3) as $model) {
+        expect($model)->toContain('lite');
+    }
 });

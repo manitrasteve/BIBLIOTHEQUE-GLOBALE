@@ -146,16 +146,13 @@ class RagService
             }
             : null;
 
-        // thinking_level : abaisse la réflexion des modèles Flash complets, qui « réfléchissent »
-        // longuement par défaut. Les modèles « lite », eux, ne réfléchissent pas d'eux-mêmes : leur
-        // imposer « low » l'active et double le délai avant le premier mot (≈ 4 s au lieu de ≈ 1,8 s
-        // mesurés). On ne l'envoie donc qu'aux modèles non lite.
-        $model = $generate['model'] ?: config('services.gemini.model');
+        // thinking_level : réflexion abaissée des modèles Flash complets (GeminiClient ne l'envoie
+        // jamais à un modèle « lite », où elle doublerait le délai du premier mot).
         $options = [
             'temperature' => 0.2,
             'model' => $generate['model'],
             'timeout' => $generate['timeout'],
-            'thinking_level' => str_contains(strtolower((string) $model), 'lite') ? null : config('services.gemini.thinking_level'),
+            'thinking_level' => config('services.gemini.thinking_level'),
             'deadline' => $deadline,
         ];
 

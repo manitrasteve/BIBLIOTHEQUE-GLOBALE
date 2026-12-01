@@ -37,6 +37,8 @@ class AssistantTools
     private const ADMIN_ONLY_ACTIONS = ['permissions_modifiees', 'vidage_corbeille'];
 
     // Mouvements des membres (activité, non gestion). Réservés à l'administrateur.
+    private const MEMBER_ROLES = ['etudiant', 'enseignant', 'chercheur'];
+
     private const MEMBER_ACTIONS = ['connexion', 'consultation_document', 'question_ia', 'recherche', 'ajout_favori', 'retrait_favori'];
 
     private const ACTION_LABELS = [
@@ -453,7 +455,11 @@ class AssistantTools
             return $error;
         }
 
-        $query = ActivityLog::query()->whereIn('action', self::MEMBER_ACTIONS);
+        // Membres seulement (comptes supprimés compris) : sans ce filtre, les connexions et recherches de
+        // l'administrateur et des bibliothécaires étaient comptées comme de l'activité des membres.
+        $query = ActivityLog::query()
+            ->whereIn('action', self::MEMBER_ACTIONS)
+            ->whereIn('user_id', \App\Models\User::withTrashed()->whereIn('role', self::MEMBER_ROLES)->select('id'));
         $filters = [];
 
         // Périmètre bibliothèque : les connexions et recherches n'ont pas de bibliothèque, donc exclues si un périmètre est imposé.

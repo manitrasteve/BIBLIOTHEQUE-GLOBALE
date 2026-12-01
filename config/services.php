@@ -56,13 +56,14 @@ return [
 
         // Modèles essayés dans l'ordre si le modèle demandé est indisponible
         // (503 surcharge, 429 quota, 404 modèle retiré, aucune réponse). Les « lite »
-        // viennent tôt : en cas de forte demande chez Google, ce sont souvent les seuls
-        // qui répondent encore, et rapidement.
+        // d'abord : ≈ 1,3 s mesurés, quand gemini-flash-latest dépassait 30 s (déc. 2026) ;
+        // chacun a son propre quota par minute, ce qui donne de la marge à plusieurs
+        // utilisateurs simultanés. Les modèles Flash complets ne servent qu'en dernier recours.
         'fallback_models' => array_values(array_filter(array_map(
             'trim',
             explode(',', (string) env(
                 'GEMINI_FALLBACK_MODELS',
-                'gemini-flash-latest,gemini-flash-lite-latest,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.6-flash'
+                'gemini-flash-lite-latest,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-latest,gemini-3.8-flash'
             ))
         ))),
 

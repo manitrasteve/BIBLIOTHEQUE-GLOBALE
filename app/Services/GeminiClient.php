@@ -228,11 +228,12 @@ public function batchEmbed(array $texts): array
      */
     private function postContent(string $url, array $contents, array $options)
     {
-        $response = $this->http($options['timeout'] ?? 60)->post($url, $this->payload($contents, $options));
+        $model = preg_match('#/models/([^:/]+):#', $url, $m) ? $m[1] : null;
+        $response = $this->http($options['timeout'] ?? 60)->post($url, $this->payload($contents, $options, $model));
 
         if ($response->status() === 400 && !empty($options['thinking_level']) && str_contains(mb_strtolower((string) $response->body()), 'thinking')) {
             unset($options['thinking_level']);
-            $response = $this->http($options['timeout'] ?? 60)->post($url, $this->payload($contents, $options));
+            $response = $this->http($options['timeout'] ?? 60)->post($url, $this->payload($contents, $options, $model));
         }
 
         return $response;
@@ -285,7 +286,7 @@ public function batchEmbed(array $texts): array
         return $clean !== false ? $clean : mb_convert_encoding($text, 'UTF-8', 'UTF-8');
     }
 
-    private function payload(array $contents, array $options): array
+    private function payload(array $contents, array $options, ?string $model = null): array
     {
         $payload = [
             'contents' => $this->sanitizeDeep($contents),
@@ -304,9 +305,11 @@ public function batchEmbed(array $texts): array
             $payload['generationConfig']['responseMimeType'] = 'application/json';
         }
 
-        // Niveau de réflexion (Gemini 3) : abaissé pour réduire la latence des
-        // assistants. Omis si vide → réflexion dynamique par défaut du modèle.
-        if (!empty($options['thinking_level'])) {
+        // Niveau de réflexion (Gemini 3) : abaissé pour réduire la latence des modèles Flash complets,
+        // qui réfléchissent longuement par défaut. Omis si vide → réflexion dynamique par défaut.
+        // Jamais pour un modèle « lite » : il ne réfléchit pas de lui-même et « low » l'y oblige
+        // (premier mot ≈ 4 s au lieu de ≈ 1,8 s mesurés, à réponse égale).
+        if (!empty($options['thinking_level']) && !str_contains(strtolower((string) $model), 'lite')) {
             $payload['generationConfig']['thinkingConfig'] = [
                 'thinkingLevel' => (string) $options['thinking_level'],
             ];
@@ -568,14 +571,14 @@ public function batchEmbed(array $texts): array
             try {
                 $response = $this->http($options['timeout'] ?? 90)
                     ->withOptions(['stream' => true])
-                    ->post($url, $this->payload($payload, $options));
+                    ->post($url, $this->payload($payload, $options, $model));
 
                 // Repli : un modèle peut refuser le niveau de réflexion (400). On réessaie sans.
                 if ($response->status() === 400 && !empty($options['thinking_level']) && str_contains(mb_strtolower((string) $response->body()), 'thinking')) {
                     unset($options['thinking_level']);
                     $response = $this->http($options['timeout'] ?? 90)
                         ->withOptions(['stream' => true])
-                        ->post($url, $this->payload($payload, $options));
+                        ->post($url, $this->payload($payload, $options, $model));
                 }
             } catch (ConnectionException $e) {
                 $last = new GeminiException("Connexion à Gemini impossible ({$model}) : " . $e->getMessage(), 504);

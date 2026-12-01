@@ -218,7 +218,10 @@ class ManagementAssistantService
                     // Dernier tour : plus d'outil, le modèle conclut avec les données déjà obtenues.
                     'tool_config' => ['functionCallingConfig' => ['mode' => $step === self::MAX_TOOL_ROUNDS ? 'NONE' : 'AUTO']],
                     'temperature' => 0.1,
-                    'timeout' => 40,
+                    // En flux, ce délai court entre deux paquets reçus (et non sur toute la réponse) : un
+                    // modèle surchargé restait muet jusqu'à 32 s avant de répondre 503. Un modèle lite
+                    // écrit son premier mot en ≈ 2 s ; au-delà de 20 s sans rien, on passe au suivant.
+                    'timeout' => 20,
                     'max_tokens' => self::MAX_OUTPUT_TOKENS,
                     'history_model' => $model, // signatures de réflexion émises par ce modèle
                     'thinking_level' => $thinking,

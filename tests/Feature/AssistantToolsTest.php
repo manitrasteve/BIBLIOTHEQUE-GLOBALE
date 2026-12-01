@@ -326,3 +326,22 @@ test('« avons-nous des livres … ? » : recherche par sujet dans le fonds, plu
     $none = toolsFor($w->admin)->run('rechercher_documents', ['sujet' => 'astronomie']);
     expect($none['trouve'])->toBeFalse()->and($none['total'])->toBe(0);
 });
+
+test('mouvements des membres : les connexions et recherches du personnel ne sont pas comptées', function () {
+    $w = toolsWorld();
+    $membre = User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Rakoto']);
+    $parti = User::factory()->create(['role' => 'chercheur', 'is_active' => true, 'name' => 'Membre Parti']);
+
+    ActivityLogService::log($membre->id, 'connexion');
+    ActivityLogService::log($parti->id, 'recherche', 'cloud');
+    $parti->delete(); // compte supprimé : son activité reste celle d'un membre
+    ActivityLogService::log($w->admin->id, 'connexion');
+    ActivityLogService::log($w->librarianA->id, 'connexion');
+    ActivityLogService::log($w->librarianA->id, 'recherche', 'algorithmique');
+
+    $all = toolsFor($w->admin)->run('rechercher_activite_membres', []);
+
+    expect($all['total'])->toBe(2)
+        ->and(collect($all['mouvements'])->pluck('membre')->all())->toEqualCanonicalizing(['Koto Rakoto', 'Utilisateur inconnu ou supprimé'])
+        ->and(toolsFor($w->admin)->run('rechercher_activite_membres', ['type_mouvement' => 'connexion'])['total'])->toBe(1);
+});
