@@ -108,12 +108,14 @@ test('majeur : inscription acceptée avec la CIN, qui est enregistrée', functio
 
 test('18 ans révolus aujourd\'hui : la CIN est obligatoire ; la veille des 18 ans : non', function () {
     actAs(null);
+    // Date du jour à Madagascar (règle de l'application) : en UTC, le test échouait entre 21 h et minuit.
+    $today = now(config('app.display_timezone'));
 
-    $this->postJson('/api/account-requests', studentPayload(now()->subYears(18)->toDateString()))
+    $this->postJson('/api/account-requests', studentPayload($today->copy()->subYears(18)->toDateString()))
         ->assertStatus(422)
         ->assertJsonValidationErrors('cin_number');
 
-    $this->postJson('/api/account-requests', studentPayload(now()->subYears(18)->addDay()->toDateString()))
+    $this->postJson('/api/account-requests', studentPayload($today->copy()->subYears(18)->addDay()->toDateString()))
         ->assertSuccessful();
 });
 

@@ -437,7 +437,9 @@ test('création de bibliothécaire : date de CIN future refusée', function () {
 
     $this->postJson('/api/librarians', [
         'last_name' => 'Bib', 'email' => 'bib@example.test', 'phone' => '0340000000', 'address' => 'x',
-        'gender' => 'masculin', 'cin_number' => '123456789012', 'cin_issued_at' => now()->addDay()->toDateString(),
+        'gender' => 'masculin', 'cin_number' => '123456789012',
+        // Demain à Madagascar (règle de l'application), et non en UTC : entre 21 h et minuit UTC, ce serait « aujourd'hui ».
+        'cin_issued_at' => now(config('app.display_timezone'))->addDay()->toDateString(),
     ])->assertUnprocessable();
 
     expect(User::where('email', 'bib@example.test')->exists())->toBeFalse();
