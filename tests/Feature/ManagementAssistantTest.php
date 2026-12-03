@@ -277,3 +277,35 @@ test('bibliothécaire et mouvements des membres : réponse claire « réservée 
     expect($librarianTools)->toContain('activite_membres_reservee')->not->toContain('rechercher_activite_membres')
         ->and($adminTools)->not->toContain('activite_membres_reservee');
 });
+
+test('« résumé des actions d’aujourd’hui » : outil lancé directement, un seul appel à Gemini pour rédiger', function () {
+    $w = assistantSetup();
+    \App\Services\ActivityLogService::log($w->librarian->id, 'connexion');
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiText("### Connexions du personnel\n- 1 connexion"))]);
+
+    $result = assistant()->ask($w->admin, "donne moi le resumé des actions effectuer aujourd'hui dans notre bibliothèque");
+
+    Http::assertSentCount(1);
+    $sent = Http::recorded()[0][0]->data();
+    expect($sent)->not->toHaveKey('tools')
+        ->and(json_encode($sent['contents'], JSON_UNESCAPED_UNICODE))->toContain('resume_activite')->toContain('connexions_personnel')
+        ->and($result['tools'][0]['outil'])->toBe('resume_activite')
+        ->and($result['tools'][0]['criteres'])->toBe(['date' => now(config('app.display_timezone'))->format('Y-m-d')])
+        ->and($result['ok'])->toBeTrue();
+});
+
+test('le raccourci du bilan ne s’applique pas aux questions ambiguës ni au bibliothécaire', function () {
+    $w = assistantSetup();
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiCall('question_hors_domaine'))]);
+
+    foreach (['Résume le livre Algorithmique', 'Résumé de mes actions aujourd’hui', 'Bilan des actions du 02/12/2026', 'Résumé des actions de la bibliothèque centrale aujourd’hui'] as $question) {
+        assistant()->ask($w->admin, $question);
+    }
+    assistant()->ask($w->librarian, 'Bilan de la journée');
+
+    // Chaque question est passée par le choix d'outil normal (outils proposés à Gemini), aucune par le raccourci.
+    expect(Http::recorded())->toHaveCount(5);
+    foreach (Http::recorded() as [$request]) {
+        expect($request->data())->toHaveKey('tools');
+    }
+});

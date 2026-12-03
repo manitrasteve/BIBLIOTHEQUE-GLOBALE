@@ -55,6 +55,22 @@ class ManagementAssistantService
         $model = null;
 
         try {
+            // Bilan d'activité clairement demandé : outil lancé directement, Gemini ne fait que rédiger (voir askStream).
+            if ($direct = $this->directSummary($scope, $question)) {
+                $output = $tools->run('resume_activite', $direct);
+                $used[] = ['outil' => 'resume_activite', 'criteres' => $direct];
+                $data[] = ['outil' => 'resume_activite', 'criteres' => $direct, 'resultat' => $output];
+                $reply = $this->gemini->generateContents($this->withToolResult($history, $question, $output), [
+                    'system' => $this->systemPrompt($scope), 'temperature' => 0.1, 'timeout' => 40, 'max_tokens' => self::MAX_OUTPUT_TOKENS,
+                    'thinking_level' => config('services.gemini.thinking_level'), 'deadline' => $deadline,
+                ]);
+                $text = trim($reply['text']);
+
+                return $text !== ''
+                    ? $this->result($text, $used, $data, $reply['model'], true)
+                    : $this->result("Je n'ai pas pu formuler de réponse. Reformulez votre question.", $used, $data, $reply['model'], false);
+            }
+
             for ($step = 0; $step <= self::MAX_TOOL_ROUNDS; $step++) {
                 $options = [
                     'system' => $this->systemPrompt($scope),
@@ -164,6 +180,31 @@ class ManagementAssistantService
         $data = [];
         $model = null;
 
+        // Bilan d'activité clairement demandé : l'outil est lancé tout de suite et Gemini ne fait que rédiger
+        // (un appel au lieu de deux : le premier ne servait qu'à choisir cet outil évident).
+        if ($direct = $this->directSummary($scope, $question)) {
+            $output = $tools->run('resume_activite', $direct);
+            $used[] = ['outil' => 'resume_activite', 'criteres' => $direct];
+            $data[] = ['outil' => 'resume_activite', 'criteres' => $direct, 'resultat' => $output];
+            $full = '';
+            $streamed = $this->gemini->streamContents(
+                $this->withToolResult($history, $question, $output),
+                function (string $delta) use (&$full, $onDelta) {
+                    $full .= $delta;
+                    $onDelta($delta);
+                },
+                ['system' => $system, 'temperature' => 0.1, 'timeout' => 20, 'max_tokens' => self::MAX_OUTPUT_TOKENS, 'thinking_level' => $thinking, 'deadline' => $deadline]
+            );
+
+            $answer = trim($full);
+            if ($answer === '') {
+                $answer = "Je n'ai pas pu formuler de réponse. Reformulez votre question.";
+                $onDelta($answer);
+            }
+
+            return $this->result($answer, $used, $data, $streamed['model'] ?? null, trim($full) !== '');
+        }
+
         $runTools = function (array $reply) use (&$contents, &$used, &$data, $tools): void {
             $contents[] = $reply['content'];
             $responses = [];
@@ -248,6 +289,58 @@ class ManagementAssistantService
     }
 
     /**
+     * Demande de bilan sans ambiguïté (« résumé des actions d'aujourd'hui », « que s'est-il passé hier ? ») :
+     * critères de resume_activite, ou null pour laisser Gemini choisir. Prudent : une date précise, une
+     * bibliothèque nommée, un document ou « mes actions » passent par le chemin normal.
+     *
+     * @return array<string, string>|null
+     */
+    private function directSummary(AssistantScope $scope, string $question): ?array
+    {
+        if (!$scope->isAdmin()) {
+            return null;
+        }
+
+        $q = mb_strtolower(\Illuminate\Support\Str::ascii($question));
+        $q = preg_replace('/[^a-z0-9 ]+/', ' ', $q);
+
+        $asksSummary = preg_match('/\b(resume|resumer|resumes|bilan|recap|recapitulatif|recapitule|synthese)\b|s est il passe|s est passe|toutes les actions|tout ce qui/', $q);
+        $aboutActivity = preg_match('/\b(action|actions|activite|activites|passe|journee|aujourd|hui|hier|semaine|mois)\b/', $q);
+        $ambiguous = (bool) preg_match('/\d|\b(mon|mes|livre|livres|document|documents|chapitre|ouvrage|memoire|these|rapport)\b/', $q);
+
+        // « … de la bibliothèque centrale » : une bibliothèque précise est nommée, Gemini choisit le filtre.
+        preg_match_all('/\bbibliotheques? ([a-z]+)/', $q, $next);
+        foreach ($next[1] as $word) {
+            if (!in_array($word, ['aujourd', 'hui', 'hier', 'avant', 'cette', 'ce', 'cet', 'pour', 'svp', 'stp', 's', 'numerique', 'et', 'depuis'], true)) {
+                $ambiguous = true;
+            }
+        }
+
+        if (!$asksSummary || !$aboutActivity || $ambiguous) {
+            return null;
+        }
+
+        $now = CarbonImmutable::now(config('app.display_timezone', 'Indian/Antananarivo'));
+
+        return match (true) {
+            (bool) preg_match('/\bavant hier\b/', $q) => ['date' => $now->subDays(2)->format('Y-m-d')],
+            (bool) preg_match('/\bhier\b/', $q) => ['date' => $now->subDay()->format('Y-m-d')],
+            (bool) preg_match('/\bsemaine\b/', $q) => ['date_debut' => $now->startOfWeek()->format('Y-m-d'), 'date_fin' => $now->format('Y-m-d')],
+            (bool) preg_match('/\bmois\b/', $q) => ['date_debut' => $now->startOfMonth()->format('Y-m-d'), 'date_fin' => $now->format('Y-m-d')],
+            default => ['date' => $now->format('Y-m-d')],
+        };
+    }
+
+    /** Conversation + question accompagnée du résultat de resume_activite, à rédiger sans autre outil. */
+    private function withToolResult(array $history, string $question, array $output): array
+    {
+        $text = $question . "\n\nRÉSULTAT DE L'OUTIL resume_activite (données réelles déjà consultées pour toi ; n'appelle aucun autre outil, rédige le bilan selon la règle 14) :\n"
+            . json_encode($output, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return [...$this->historyContents($history), ['role' => 'user', 'parts' => [['text' => $text]]]];
+    }
+
+    /**
      * Refus sans données quand Gemini n'a demandé qu'un outil de refus : question hors domaine, ou
      * (bibliothécaire) mouvements des membres, réservés à l'administrateur.
      *
@@ -328,6 +421,7 @@ TON DOMAINE (et RIEN d'autre) : l'administration de la bibliothèque.
 - tous les mouvements des membres dans la bibliothèque : consultations, connexions, questions posées à l'assistant documentaire, recherches, favoris ;
 - les chiffres de la bibliothèque (nombre et répartition des documents, bibliothèques, bibliothécaires).
 TXT;
+            $summary = "\n14. « Résumé », « bilan », « récapitulatif », « toutes les actions », « que s'est-il passé » sur une période (aujourd'hui si rien n'est précisé) : appelle UNIQUEMENT resume_activite, une seule fois — il contient déjà la gestion, les membres et les connexions du personnel. Réponds par un court bilan en Markdown : une phrase avec le total, puis les rubriques non vides (### Gestion, ### Activité des membres, ### Connexions du personnel), chacune en quelques puces avec les chiffres, les noms et les documents les plus consultés. Ne liste pas chaque consultation une à une. Une rubrique vide se résume en une ligne (« Aucune action de gestion. »).";
             $extra = "\n11. Activité ou mouvements des MEMBRES (« qui a consulté… », « combien de consultations / connexions / recherches », « questions IA des membres », « favoris », « mouvements dans la bibliothèque ») : utilise rechercher_activite_membres (jamais rechercher_actions, qui ne couvre que la gestion).";
         } else {
             $role = "un BIBLIOTHÉCAIRE. Tu es l'assistant du bibliothécaire, spécialisé dans son travail de gestion (Bibliothèque Numérique Globale : toutes les bibliothèques).";
@@ -340,6 +434,7 @@ TON DOMAINE (et RIEN d'autre) : le travail de bibliothécaire.
 Les mouvements des membres (qui a consulté ou lu un document, consultations, connexions, recherches, favoris, questions IA) relèvent de l'administrateur : appelle activite_membres_reservee (et non question_hors_domaine).
 TXT;
             $extra = '';
+            $summary = '';
         }
 
         return <<<PROMPT
@@ -362,7 +457,7 @@ RÈGLES ABSOLUES
 9. « Combien de bibliothécaires » / « qui sont les bibliothécaires » : utilise lister_bibliothecaires et donne le nombre total PUIS le nom de CHAQUE bibliothécaire avec la date de création de son compte (JJ/MM/AAAA).
 10. « Mon historique », « mes actions », « qu'ai-je fait » : utilise mon_historique (jamais rechercher_actions), avec periode « aujourdhui » pour aujourd'hui, « tout » sans précision de date, ou la date demandée convertie en AAAA-MM-JJ. Ne cite que les actions renvoyées, avec leur date et heure.{$extra}
 12. Pour répondre vite, demande en une seule fois (dans le même tour) tous les outils nécessaires.
-13. « Avons-nous / est-ce qu'on a / existe-t-il / y a-t-il un livre (ou des livres) … ? » fait partie de ton domaine : vérifie TOUJOURS dans le fonds avec rechercher_documents (un thème ou un mot-clé → « sujet » ; un titre → « titre » ; un auteur → « auteur »), sans filtre de statut, et jamais de mémoire. Réponds par oui ou non selon le résultat, donne le nombre, les titres avec leur statut, et signale un document dont le fichier est absent du stockage (fichier_disponible = false). Si rien n'est trouvé, dis que la bibliothèque n'a pas ce livre dans ses données.
+13. « Avons-nous / est-ce qu'on a / existe-t-il / y a-t-il un livre (ou des livres) … ? » fait partie de ton domaine : vérifie TOUJOURS dans le fonds avec rechercher_documents (un thème ou un mot-clé → « sujet » ; un titre → « titre » ; un auteur → « auteur »), sans filtre de statut, et jamais de mémoire. Réponds par oui ou non selon le résultat, donne le nombre, les titres avec leur statut, et signale un document dont le fichier est absent du stockage (fichier_disponible = false). Si rien n'est trouvé, dis que la bibliothèque n'a pas ce livre dans ses données.{$summary}
 PROMPT;
     }
 }

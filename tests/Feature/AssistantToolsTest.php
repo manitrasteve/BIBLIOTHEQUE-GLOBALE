@@ -260,7 +260,7 @@ test('les déclarations d\'outils : le bibliothécaire a désormais le même pé
     $adminNames = collect(toolsFor($w->admin)->declarations())->pluck('name')->all();
     $librarianDeclarations = collect(toolsFor($w->librarianA)->declarations());
 
-    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'aucune_donnee_necessaire', 'question_hors_domaine']);
+    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'aucune_donnee_necessaire', 'question_hors_domaine']);
     expect(json_encode(toolsFor($w->admin)->declarations()))->toContain('"bibliotheque"')->toContain('permissions_modifiees');
     // Le bibliothécaire a désormais aussi le paramètre « bibliotheque » (compte global)...
     expect(json_encode($librarianDeclarations->all()))->toContain('"bibliotheque"')
@@ -344,4 +344,31 @@ test('mouvements des membres : les connexions et recherches du personnel ne sont
     expect($all['total'])->toBe(2)
         ->and(collect($all['mouvements'])->pluck('membre')->all())->toEqualCanonicalizing(['Koto Rakoto', 'Utilisateur inconnu ou supprimé'])
         ->and(toolsFor($w->admin)->run('rechercher_activite_membres', ['type_mouvement' => 'connexion'])['total'])->toBe(1);
+});
+
+test('résumé d’activité : gestion, membres et connexions du personnel de la journée, déjà comptés', function () {
+    $w = toolsWorld();
+    $membre = User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Rakoto']);
+
+    ActivityLogService::log($membre->id, 'connexion');
+    ActivityLogService::log($membre->id, 'consultation_document', $w->algo->title, $w->algo);
+    ActivityLogService::log($membre->id, 'consultation_document', $w->algo->title, $w->algo);
+    ActivityLogService::log($w->librarianA->id, 'connexion');
+    ActivityLogService::log($w->librarianA->id, 'publication_document', $w->algo->title, $w->algo);
+    $old = ActivityLogService::log($membre->id, 'recherche', 'hier');
+    ActivityLog::query()->latest('id')->first()->update(['created_at' => now()->subDays(2)]);
+
+    $r = toolsFor($w->admin)->run('resume_activite', []);
+
+    expect($r['trouve'])->toBeTrue()->and($r['total'])->toBe(5)
+        ->and($r['gestion']['total'])->toBe(1)
+        ->and($r['gestion']['detail'][0]['par'])->toBe('Jean Dupont')
+        ->and($r['membres']['total'])->toBe(3)
+        ->and($r['membres']['membres_actifs'][0]['nom'])->toBe('Koto Rakoto')
+        ->and($r['membres']['documents_les_plus_consultes'])->toBe([$w->algo->title => 2])
+        ->and(collect($r['connexions_personnel'])->pluck('nom')->all())->toBe(['Jean Dupont']);
+
+    // Le bibliothécaire n'a ni l'outil ni ses données.
+    expect(collect(toolsFor($w->librarianA)->declarations())->pluck('name'))->not->toContain('resume_activite')
+        ->and(toolsFor($w->librarianA)->run('resume_activite', []))->toHaveKey('hors_perimetre');
 });

@@ -59,6 +59,16 @@ class AssistantTools
 
     private const STAFF_LIMIT = 30;
 
+    // Nombre maximum d'entrées du journal lues pour un résumé d'activité (au-delà : liste_tronquee).
+    private const SUMMARY_LIMIT = 2000;
+
+    // Codes du journal qui ne sont ni des actions de gestion listées ni des mouvements de membres.
+    private const OTHER_ACTION_LABELS = [
+        'questions_revision' => 'Questions de révision générées', 'publication_page_accueil' => "Page d'accueil publiée",
+        'publication_theme' => 'Thème publié', 'restauration_theme' => 'Thème restauré',
+        'renvoi_lien_creation_mot_de_passe' => 'Lien de création de mot de passe renvoyé',
+    ];
+
     // Libellés des actions propres à l'historique PERSONNEL (les autres codes sont affichés sous une forme lisible).
     private const OWN_ACTION_LABELS = [
         'connexion' => 'Connexion', 'consultation_document' => "Consultation d'un document", 'question_ia' => "Question à l'assistant IA",
@@ -158,6 +168,13 @@ class AssistantTools
                 'description' => "À utiliser pour toute question sur l'activité ou les mouvements des MEMBRES (étudiants, enseignants, chercheurs) : qui a consulté ou lu un document, nombre de consultations, connexions des membres, recherches dans le catalogue, favoris, questions posées à l'assistant documentaire. Cette information est réservée à l'administrateur.",
                 'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Mouvement des membres demandé.')]],
             ]]),
+            // Résumé d'une période (aujourd'hui par défaut) : TOUT le journal, gestion + membres + connexions du
+            // personnel, déjà compté et regroupé. Un seul outil au lieu de plusieurs allers-retours. Admin seulement.
+            ...($this->scope->isAdmin() ? [[
+                'name' => 'resume_activite',
+                'description' => "Résumé COMPLET de tout ce qui s'est passé dans la bibliothèque sur une période (aujourd'hui par défaut) : actions de gestion (documents, comptes, bibliothèques, page d'accueil, thème…), activité des membres (connexions, consultations, questions à l'IA, favoris, recherches, questions de révision) et connexions du personnel, avec les totaux, qui a fait quoi et les documents les plus consultés. À utiliser pour « résumé / bilan / récapitulatif des actions », « que s'est-il passé aujourd'hui / hier / cette semaine », « toutes les actions de la journée ».",
+                'parameters' => ['type' => 'OBJECT', 'properties' => $library + $dates],
+            ]] : []),
             [
                 'name' => 'aucune_donnee_necessaire',
                 'description' => 'À utiliser UNIQUEMENT pour une salutation, un remerciement ou une question sur ce que l\'assistant sait faire. Interdit dès que la question porte sur des documents, bibliothèques, actions ou utilisateurs.',
@@ -188,6 +205,7 @@ class AssistantTools
                 'lister_bibliothecaires' => $this->listerBibliothecaires($args),
                 'mon_historique' => $this->monHistorique($args),
                 'rechercher_activite_membres' => $this->rechercherActiviteMembres($args),
+                'resume_activite' => $this->resumeActivite($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
                 'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
                 'activite_membres_reservee' => ['hors_perimetre' => true, 'message' => "Les mouvements des membres sont réservés à l'administrateur."],
@@ -516,6 +534,89 @@ class AssistantTools
                 'heure' => $this->local($l->created_at, 'H:i'),
             ])->all(),
             'filtres' => $filters,
+            'perimetre' => $this->perimeter($ids),
+        ];
+    }
+
+    /**
+     * Résumé de toute l'activité d'une période (aujourd'hui par défaut), déjà compté et regroupé pour que
+     * Gemini n'ait qu'à rédiger : gestion, membres, connexions du personnel. Les listes sont bornées.
+     */
+    private function resumeActivite(array $args): array
+    {
+        if (!$this->scope->isAdmin()) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "Le résumé complet de l'activité est réservé à l'administrateur."];
+        }
+
+        [$ids, $error] = $this->libraryIds($this->text($args, 'bibliotheque'));
+        if ($error) {
+            return $error;
+        }
+
+        $range = $this->dateRange($args) ?? [
+            CarbonImmutable::now($this->timezone())->startOfDay()->utc(),
+            CarbonImmutable::now($this->timezone())->endOfDay()->utc(),
+        ];
+        $period = $this->local($range[0], 'd/m/Y') === $this->local($range[1], 'd/m/Y')
+            ? 'le ' . $this->local($range[0], 'd/m/Y')
+            : 'du ' . $this->local($range[0], 'd/m/Y') . ' au ' . $this->local($range[1], 'd/m/Y');
+
+        $logs = ActivityLog::query()
+            ->with(['user' => fn ($q) => $q->withTrashed()->select('id', 'name', 'role')])
+            ->whereBetween('created_at', $range)
+            ->when($ids !== null, fn ($q) => $q->whereIn('library_id', $ids))
+            ->orderBy('created_at')->orderBy('id')
+            ->limit(self::SUMMARY_LIMIT + 1)
+            ->get();
+
+        if ($logs->isEmpty()) {
+            return ['trouve' => false, 'total' => 0, 'periode' => $period, 'message' => "Aucune action n'a été enregistrée {$period} dans les données disponibles.", 'perimetre' => $this->perimeter($ids)];
+        }
+
+        $truncated = $logs->count() > self::SUMMARY_LIMIT;
+        $logs = $logs->take(self::SUMMARY_LIMIT);
+
+        $label = fn (string $action) => self::ACTION_LABELS[$action] ?? self::OWN_ACTION_LABELS[$action] ?? self::OTHER_ACTION_LABELS[$action] ?? Str::ucfirst(str_replace('_', ' ', $action));
+        $isMember = fn (ActivityLog $l) => in_array($l->user?->role, self::MEMBER_ROLES, true);
+        $countBy = fn ($items) => $items->countBy(fn (ActivityLog $l) => $label($l->action))->sortDesc()->all();
+
+        $members = $logs->filter($isMember);
+        $staff = $logs->reject($isMember);
+        $staffLogins = $staff->where('action', 'connexion');
+        $management = $staff->where('action', '!=', 'connexion');
+
+        return [
+            'trouve' => true,
+            'periode' => $period,
+            'total' => $logs->count(),
+            'liste_tronquee' => $truncated,
+            'gestion' => [
+                'total' => $management->count(),
+                'par_action' => $countBy($management),
+                'detail' => $management->take(20)->map(fn (ActivityLog $l) => [
+                    'heure' => $this->local($l->created_at, 'H:i'),
+                    'action' => $label($l->action),
+                    'par' => $l->user?->name ?? 'Utilisateur inconnu',
+                    'element' => $l->subject_label,
+                ])->values()->all(),
+            ],
+            'membres' => [
+                'total' => $members->count(),
+                'par_type' => $countBy($members),
+                'membres_actifs' => $members->groupBy('user_id')->map(fn ($items) => [
+                    'nom' => $items->first()->user?->name ?? 'Utilisateur inconnu',
+                    'role' => $items->first()->user?->role,
+                    'actions' => $items->count(),
+                    'detail' => $countBy($items),
+                ])->sortByDesc('actions')->take(15)->values()->all(),
+                'documents_les_plus_consultes' => $members->where('action', 'consultation_document')
+                    ->countBy('subject_label')->sortDesc()->take(5)->all(),
+            ],
+            'connexions_personnel' => $staffLogins->groupBy('user_id')->map(fn ($items) => [
+                'nom' => $items->first()->user?->name ?? 'Utilisateur inconnu',
+                'role' => $items->first()->user?->role,
+                'heures' => $items->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
+            ])->values()->all(),
             'perimetre' => $this->perimeter($ids),
         ];
     }
