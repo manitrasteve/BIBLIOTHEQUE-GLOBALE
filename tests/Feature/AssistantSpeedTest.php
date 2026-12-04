@@ -180,3 +180,20 @@ test('les modèles de secours par défaut commencent par les modèles lite (les 
         expect($model)->toContain('lite');
     }
 });
+
+test('un flux terminé sans aucun texte passe au modèle de secours au lieu de rendre une réponse vide', function () {
+    config(['services.gemini.key' => 'test-key', 'services.gemini.model' => 'm-main', 'services.gemini.fallback_models' => ['m-secours']]);
+    Http::fake([
+        '*m-main:streamGenerateContent*' => Http::response(speedSse(['candidates' => [['content' => ['role' => 'model', 'parts' => []]]]]), 200, ['Content-Type' => 'text/event-stream']),
+        '*m-secours:streamGenerateContent*' => Http::response(speedSse(speedText('Bonjour !')), 200, ['Content-Type' => 'text/event-stream']),
+    ]);
+
+    $deltas = '';
+    $result = app(App\Services\GeminiClient::class)->streamContents(
+        [['role' => 'user', 'parts' => [['text' => 'Bonjour']]]],
+        function (string $d) use (&$deltas) { $deltas .= $d; },
+        ['deadline' => microtime(true) + 120],
+    );
+
+    expect($result['text'])->toBe('Bonjour !')->and($result['model'])->toBe('m-secours')->and($deltas)->toBe('Bonjour !');
+});

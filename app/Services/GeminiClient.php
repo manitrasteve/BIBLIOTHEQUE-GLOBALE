@@ -674,6 +674,17 @@ public function batchEmbed(array $texts): array
                 continue;
             }
 
+            if ($full === '' && $calls === []) {
+                // Flux terminé sans un mot (coupure réseau, modèle lite muet, finishReason absent) :
+                // rien n'a été affiché, le modèle suivant peut encore répondre.
+                $last = new GeminiException(
+                    "Réponse Gemini vide en flux ({$model}, finishReason=" . ($finish['reason'] ?? 'null') . ').',
+                    502
+                );
+
+                continue;
+            }
+
             return [
                 'text' => $full,
                 'model' => $model,
