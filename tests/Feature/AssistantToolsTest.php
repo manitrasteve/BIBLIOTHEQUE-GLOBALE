@@ -260,7 +260,7 @@ test('les déclarations d\'outils : le bibliothécaire a désormais le même pé
     $adminNames = collect(toolsFor($w->admin)->declarations())->pluck('name')->all();
     $librarianDeclarations = collect(toolsFor($w->librarianA)->declarations());
 
-    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'aucune_donnee_necessaire', 'question_hors_domaine']);
+    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'statistiques_bibliotheque', 'rechercher_utilisateurs', 'aucune_donnee_necessaire', 'question_hors_domaine']);
     expect(json_encode(toolsFor($w->admin)->declarations()))->toContain('"bibliotheque"')->toContain('permissions_modifiees');
     // Le bibliothécaire a désormais aussi le paramètre « bibliotheque » (compte global)...
     expect(json_encode($librarianDeclarations->all()))->toContain('"bibliotheque"')
@@ -371,4 +371,43 @@ test('résumé d’activité : gestion, membres et connexions du personnel de la
     // Le bibliothécaire n'a ni l'outil ni ses données.
     expect(collect(toolsFor($w->librarianA)->declarations())->pluck('name'))->not->toContain('resume_activite')
         ->and(toolsFor($w->librarianA)->run('resume_activite', []))->toHaveKey('hors_perimetre');
+});
+
+test('statistiques de la bibliothèque : comptes par rôle, demandes, activité, réservées à l’administrateur', function () {
+    $w = toolsWorld();
+    User::factory()->count(3)->create(['role' => 'etudiant', 'is_active' => true]);
+    User::factory()->create(['role' => 'etudiant', 'is_active' => false]);
+    User::factory()->create(['role' => 'enseignant', 'is_active' => true]);
+    User::factory()->create(['role' => 'etudiant', 'is_active' => true])->delete(); // corbeille : hors effectif
+    App\Models\Consultation::create(['user_id' => $w->admin->id, 'document_id' => $w->algo->id]);
+
+    $r = toolsFor($w->admin)->run('statistiques_bibliotheque', []);
+
+    expect($r['comptes']['par_role']['etudiant'])->toBe(4)
+        ->and($r['comptes']['par_role']['enseignant'])->toBe(1)
+        ->and($r['comptes']['membres'])->toBe(5)
+        ->and($r['comptes']['desactives'])->toBe(1)
+        ->and($r['comptes']['en_corbeille'])->toBe(1)
+        ->and($r['activite']['consultations'])->toBe(1)
+        ->and($r['perimetre'])->toBe('Toutes les bibliothèques');
+
+    // Avec une période : activité et nouveaux comptes de ce jour seulement (colonne consulted_at des consultations).
+    $today = toolsFor($w->admin)->run('statistiques_bibliotheque', ['date' => now(config('app.display_timezone'))->format('Y-m-d')]);
+    expect($today['activite']['consultations'])->toBe(1)->and($today['comptes'])->toHaveKey('nouveaux_sur_la_periode');
+
+    expect(collect(toolsFor($w->librarianA)->declarations())->pluck('name'))->not->toContain('statistiques_bibliotheque')->not->toContain('rechercher_utilisateurs')
+        ->and(toolsFor($w->librarianA)->run('statistiques_bibliotheque', []))->toHaveKey('hors_perimetre')
+        ->and(toolsFor($w->librarianA)->run('rechercher_utilisateurs', []))->toHaveKey('hors_perimetre');
+});
+
+test('recherche de comptes par rôle, nom et état', function () {
+    $w = toolsWorld();
+    User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Rakoto']);
+    User::factory()->create(['role' => 'etudiant', 'is_active' => false, 'name' => 'Vola Rabe']);
+
+    $students = toolsFor($w->admin)->run('rechercher_utilisateurs', ['role' => 'etudiant']);
+    expect($students['total'])->toBe(2)
+        ->and(collect($students['comptes'])->pluck('nom')->all())->toEqualCanonicalizing(['Koto Rakoto', 'Vola Rabe'])
+        ->and(toolsFor($w->admin)->run('rechercher_utilisateurs', ['role' => 'etudiant', 'etat' => 'desactive'])['comptes'][0]['nom'])->toBe('Vola Rabe')
+        ->and(toolsFor($w->admin)->run('rechercher_utilisateurs', ['nom' => 'personne'])['trouve'])->toBeFalse();
 });

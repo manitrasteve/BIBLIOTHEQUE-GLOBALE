@@ -309,3 +309,44 @@ test('le raccourci du bilan ne s’applique pas aux questions ambiguës ni au bi
         expect($request->data())->toHaveKey('tools');
     }
 });
+
+test('« combien d’étudiants avons-nous ? » : statistiques lancées directement, un seul appel à Gemini', function () {
+    $w = assistantSetup();
+    User::factory()->count(2)->create(['role' => 'etudiant', 'is_active' => true]);
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiText('Vous avez 2 étudiants.'))]);
+
+    $result = assistant()->ask($w->admin, 'combien des etudiant avons nous?');
+
+    Http::assertSentCount(1);
+    $sent = Http::recorded()[0][0]->data();
+    expect($sent)->not->toHaveKey('tools')
+        ->and(json_encode($sent['contents'], JSON_UNESCAPED_UNICODE))->toContain('statistiques_bibliotheque')->toContain('\\"etudiant\\":2') // JSON de l'outil inclus dans le JSON de la requête
+        ->and($result['tools'][0]['outil'])->toBe('statistiques_bibliotheque')
+        ->and($result['tools'][0]['criteres'])->toBe([])
+        ->and($result['answer'])->toBe('Vous avez 2 étudiants.');
+});
+
+test('le raccourci des chiffres laisse Gemini choisir pour une liste, une filière ou un livre', function () {
+    $w = assistantSetup();
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiCall('question_hors_domaine'))]);
+
+    foreach (['Qui sont les étudiants ?', 'Combien d’étudiants en informatique L3 ?', 'Combien d’étudiants ont lu le livre Algorithmique ?'] as $question) {
+        assistant()->ask($w->admin, $question);
+    }
+    assistant()->ask($w->librarian, 'Combien d’étudiants avons-nous ?');
+
+    expect(Http::recorded())->toHaveCount(4);
+    foreach (Http::recorded() as [$request]) {
+        expect($request->data())->toHaveKey('tools');
+    }
+});
+
+test('la consigne de l’administrateur couvre les comptes et les membres', function () {
+    $w = assistantSetup();
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::sequence()->push(geminiCall('aucune_donnee_necessaire'))->push(geminiText('Bonjour !'))]);
+
+    assistant()->ask($w->admin, 'Bonjour');
+
+    $system = Http::recorded()[0][0]->data()['systemInstruction']['parts'][0]['text'];
+    expect($system)->toContain("nombre d'étudiants")->toContain('statistiques_bibliotheque')->toContain('rechercher_utilisateurs');
+});

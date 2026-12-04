@@ -39,7 +39,9 @@ class AssistantTools
     // Mouvements des membres (activité, non gestion). Réservés à l'administrateur.
     private const MEMBER_ROLES = ['etudiant', 'enseignant', 'chercheur'];
 
-    private const MEMBER_ACTIONS = ['connexion', 'consultation_document', 'question_ia', 'recherche', 'ajout_favori', 'retrait_favori'];
+    private const USER_ROLES = ['etudiant', 'enseignant', 'chercheur', 'bibliothecaire', 'administrateur'];
+
+    private const MEMBER_ACTIONS =['connexion', 'consultation_document', 'question_ia', 'recherche', 'ajout_favori', 'retrait_favori'];
 
     private const ACTION_LABELS = [
         'creation_document' => 'Document ajouté', 'modification_document' => 'Document modifié', 'publication_document' => 'Document publié', 'programmation_document' => 'Publication programmée', 'annulation_programmation_document' => 'Programmation annulée',
@@ -174,6 +176,21 @@ class AssistantTools
                 'name' => 'resume_activite',
                 'description' => "Résumé COMPLET de tout ce qui s'est passé dans la bibliothèque sur une période (aujourd'hui par défaut) : actions de gestion (documents, comptes, bibliothèques, page d'accueil, thème…), activité des membres (connexions, consultations, questions à l'IA, favoris, recherches, questions de révision) et connexions du personnel, avec les totaux, qui a fait quoi et les documents les plus consultés. À utiliser pour « résumé / bilan / récapitulatif des actions », « que s'est-il passé aujourd'hui / hier / cette semaine », « toutes les actions de la journée ».",
                 'parameters' => ['type' => 'OBJECT', 'properties' => $library + $dates],
+            ], [
+                // Chiffres de toute la bibliothèque en un seul appel : sans lui, « combien d'étudiants avons-nous ? »
+                // n'avait aucun outil et partait en « hors domaine ». Admin seulement.
+                'name' => 'statistiques_bibliotheque',
+                'description' => "Chiffres réels de la bibliothèque en un seul appel : comptes utilisateurs (nombre d'étudiants, enseignants, chercheurs, membres, bibliothécaires, administrateurs ; actifs, désactivés, mot de passe pas encore créé, en corbeille ; nouveaux comptes sur la période), demandes de création de compte (en attente, validées, rejetées…), documents (total et par statut), catégories, auteurs, bibliothèques, consultations, questions posées à l'assistant documentaire, favoris, lecteurs distincts, avis et signalements des utilisateurs. À utiliser pour toute question « combien de … », « nombre de … », « statistiques », « chiffres » sur la bibliothèque, ses membres ou ses comptes. Avec une période, les nombres d'activité et de nouveaux comptes portent sur cette période.",
+                'parameters' => ['type' => 'OBJECT', 'properties' => $library + $dates],
+            ], [
+                'name' => 'rechercher_utilisateurs',
+                'description' => "Liste les comptes utilisateurs (nom, rôle, e-mail, matricule, filière, niveau, bibliothèque, compte actif ou non, date de création) selon le rôle, le nom, l'état du compte ou la date de création. À utiliser pour « qui sont les étudiants / enseignants », « liste des membres », « le compte de X est-il actif ? », « quels comptes ont été créés cette semaine ».",
+                'parameters' => ['type' => 'OBJECT', 'properties' => [
+                    'role' => $enum('Rôle du compte.', self::USER_ROLES),
+                    'nom' => $string('Nom, e-mail ou matricule (ou partie).'),
+                    'etat' => $enum('État du compte.', ['actif', 'desactive', 'mot_de_passe_non_cree']),
+                    'filiere' => $string('Filière ou école (ou partie).'),
+                ] + $library + $dates],
             ]] : []),
             [
                 'name' => 'aucune_donnee_necessaire',
@@ -183,7 +200,7 @@ class AssistantTools
             [
                 'name' => 'question_hors_domaine',
                 'description' => $this->scope->isAdmin()
-                    ? 'À utiliser pour TOUTE question sans rapport avec l\'administration de la bibliothèque : culture générale, cours, devoirs, programmation, actualité, santé, météo, conseils personnels, rédaction de textes, résumé ou contenu d\'un livre… Cet assistant ne répond qu\'aux questions sur les actions, l\'historique et les mouvements de la bibliothèque.'
+                    ? 'À utiliser pour TOUTE question sans rapport avec l\'administration de la bibliothèque : culture générale, cours, devoirs, programmation, actualité, santé, météo, conseils personnels, rédaction de textes, résumé ou contenu d\'un livre… Ne l\'utilise JAMAIS pour une question sur notre bibliothèque : ses membres, comptes, étudiants, enseignants, documents, actions, activité ou chiffres sont tous dans le domaine.'
                     : 'À utiliser pour TOUTE question sans rapport avec le travail de bibliothécaire : culture générale, cours, devoirs, programmation, actualité, santé, météo, conseils personnels, rédaction de textes, résumé ou contenu d\'un livre… Cet assistant ne répond qu\'aux questions sur la gestion des livres et documents et l\'historique du travail de gestion.',
                 'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Pourquoi la question sort du domaine.')]],
             ],
@@ -206,6 +223,8 @@ class AssistantTools
                 'mon_historique' => $this->monHistorique($args),
                 'rechercher_activite_membres' => $this->rechercherActiviteMembres($args),
                 'resume_activite' => $this->resumeActivite($args),
+                'statistiques_bibliotheque' => $this->statistiquesBibliotheque($args),
+                'rechercher_utilisateurs' => $this->rechercherUtilisateurs($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
                 'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
                 'activite_membres_reservee' => ['hors_perimetre' => true, 'message' => "Les mouvements des membres sont réservés à l'administrateur."],
@@ -617,6 +636,138 @@ class AssistantTools
                 'role' => $items->first()->user?->role,
                 'heures' => $items->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
             ])->values()->all(),
+            'perimetre' => $this->perimeter($ids),
+        ];
+    }
+
+    /** Chiffres globaux (comptes, demandes, documents, activité, avis) : quelques COUNT groupés, aucune liste. Admin seulement. */
+    private function statistiquesBibliotheque(array $args): array
+    {
+        if (!$this->scope->isAdmin()) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "Les statistiques des comptes et des membres sont réservées à l'administrateur."];
+        }
+
+        [$ids, $error] = $this->libraryIds($this->text($args, 'bibliotheque'));
+        if ($error) {
+            return $error;
+        }
+
+        $range = $this->dateRange($args);
+        $inLibrary = fn ($q, string $column = 'library_id') => $q->when($ids !== null, fn ($q) => $q->whereIn($column, $ids));
+        $ofUsers = fn ($q) => $q->when($ids !== null, fn ($q) => $q->whereIn('user_id', User::withTrashed()->whereIn('library_id', $ids)->select('id')));
+        $ofDocuments = fn ($q) => $q->when($ids !== null, fn ($q) => $q->whereIn('document_id', Document::withTrashed()->whereIn('library_id', $ids)->select('id')));
+        $inPeriod = fn ($q, string $column = 'created_at') => $q->when($range !== null, fn ($q) => $q->whereBetween($column, $range));
+        $grouped = fn ($query, string $column) => $query->toBase()->selectRaw("{$column} as label, COUNT(*) as total")->groupBy($column)->pluck('total', 'label')->map(fn ($n) => (int) $n);
+
+        $users = $inLibrary(User::query());
+        $byRole = $grouped((clone $users), 'role');
+        $roles = array_map(fn ($role) => (int) ($byRole[$role] ?? 0), array_combine(self::USER_ROLES, self::USER_ROLES));
+        $requests = $grouped($inLibrary(\App\Models\AccountRequest::query()), 'status');
+        $documents = $grouped($this->documents($ids), 'documents.status');
+        $feedback = $grouped($ofUsers(\App\Models\Feedback::query()), 'status');
+        $reports = $grouped($ofUsers(\App\Models\ProblemReport::query()), 'status');
+        $consultations = $inPeriod($ofDocuments(\App\Models\Consultation::query()), 'consulted_at'); // pas de created_at sur cette table
+
+        return [
+            'trouve' => true,
+            'periode' => $range ? 'du ' . $this->local($range[0], 'd/m/Y') . ' au ' . $this->local($range[1], 'd/m/Y') . ' (activité et nouveaux comptes)' : 'depuis le début',
+            'comptes' => [
+                'total' => array_sum($roles),
+                'par_role' => $roles,
+                'membres' => $roles['etudiant'] + $roles['enseignant'] + $roles['chercheur'],
+                'actifs' => (clone $users)->where('is_active', true)->count(),
+                'desactives' => (clone $users)->where('is_active', false)->count(),
+                'mot_de_passe_non_cree' => (clone $users)->whereNull('password_set_at')->count(),
+                'en_corbeille' => $inLibrary(User::onlyTrashed())->count(),
+                ...($range ? ['nouveaux_sur_la_periode' => $inPeriod(clone $users)->count()] : []),
+            ],
+            'demandes_de_compte' => [
+                'total' => (int) $requests->sum(),
+                'en_cours_de_traitement' => (int) collect(\App\Support\AccountRequestRules::OPEN_STATUSES)->sum(fn ($s) => $requests[$s] ?? 0),
+                'par_statut' => $requests->all(),
+            ],
+            'documents' => ['total' => (int) $documents->sum(), 'par_statut' => $documents->all()],
+            'bibliotheques' => $ids === null ? Library::count() : count($ids),
+            'categories' => \App\Models\Category::count(),
+            'auteurs' => \App\Models\Author::count(),
+            'activite' => [
+                'consultations' => (clone $consultations)->count(),
+                'lecteurs_distincts' => (clone $consultations)->distinct()->count('user_id'),
+                'questions_assistant_documentaire' => $inPeriod($ofDocuments(\App\Models\AiQuery::query()))->count(),
+                'favoris' => $inPeriod($ofDocuments(\App\Models\Favorite::query()))->count(),
+            ],
+            'avis_utilisateurs' => ['total' => (int) $feedback->sum(), 'par_statut' => $feedback->all()],
+            'signalements_de_probleme' => ['total' => (int) $reports->sum(), 'par_statut' => $reports->all()],
+            'perimetre' => $this->perimeter($ids),
+        ];
+    }
+
+    /** Comptes utilisateurs selon des critères (liste bornée, total réel). Admin seulement. */
+    private function rechercherUtilisateurs(array $args): array
+    {
+        if (!$this->scope->isAdmin()) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "La liste des comptes est réservée à l'administrateur."];
+        }
+
+        [$ids, $error] = $this->libraryIds($this->text($args, 'bibliotheque'));
+        if ($error) {
+            return $error;
+        }
+
+        $query = User::query()->when($ids !== null, fn ($q) => $q->whereIn('library_id', $ids));
+        $filters = [];
+
+        if ($role = $this->choice($args, 'role', self::USER_ROLES)) {
+            $query->where('role', $role);
+            $filters['role'] = $role;
+        }
+        if ($name = $this->text($args, 'nom')) {
+            $like = Like::contains($name);
+            $query->where(fn ($q) => $q->where('name', 'like', $like)->orWhere('email', 'like', $like)->orWhere('matricule', 'like', $like));
+            $filters['nom'] = $name;
+        }
+        if ($state = $this->choice($args, 'etat', ['actif', 'desactive', 'mot_de_passe_non_cree'])) {
+            match ($state) {
+                'actif' => $query->where('is_active', true),
+                'desactive' => $query->where('is_active', false),
+                'mot_de_passe_non_cree' => $query->whereNull('password_set_at'),
+            };
+            $filters['etat'] = $state;
+        }
+        if ($filiere = $this->text($args, 'filiere')) {
+            $like = Like::contains($filiere);
+            $query->where(fn ($q) => $q->where('filiere', 'like', $like)->orWhere('school', 'like', $like));
+            $filters['filiere'] = $filiere;
+        }
+        if ($range = $this->dateRange($args)) {
+            $query->whereBetween('created_at', $range);
+            $filters['cree_entre'] = $this->local($range[0], 'd/m/Y') . ' et ' . $this->local($range[1], 'd/m/Y');
+        }
+
+        $total = (clone $query)->count();
+        if ($total === 0) {
+            return ['trouve' => false, 'total' => 0, 'filtres' => $filters, 'message' => 'Aucun compte ne correspond dans les données disponibles.', 'perimetre' => $this->perimeter($ids)];
+        }
+
+        $people = $query->with('library:id,name')->latest()->orderByDesc('id')->limit(self::STAFF_LIMIT)->get();
+
+        return [
+            'trouve' => true,
+            'total' => $total,
+            'affiches' => $people->count(),
+            'filtres' => $filters,
+            'comptes' => $people->map(fn (User $u) => array_filter([
+                'nom' => $u->name,
+                'role' => $u->role,
+                'email' => $u->email,
+                'matricule' => $u->matricule,
+                'filiere' => $u->filiere ?: $u->school,
+                'niveau' => $u->niveau_detail,
+                'bibliotheque' => $u->library?->name,
+                'compte' => $u->is_active ? 'actif' : 'désactivé',
+                'mot_de_passe_cree' => $u->password_set_at !== null,
+                'compte_cree_le' => $this->local($u->created_at, 'd/m/Y'),
+            ], fn ($v) => $v !== null && $v !== ''))->all(),
             'perimetre' => $this->perimeter($ids),
         ];
     }

@@ -55,12 +55,13 @@ class ManagementAssistantService
         $model = null;
 
         try {
-            // Bilan d'activité clairement demandé : outil lancé directement, Gemini ne fait que rédiger (voir askStream).
-            if ($direct = $this->directSummary($scope, $question)) {
-                $output = $tools->run('resume_activite', $direct);
-                $used[] = ['outil' => 'resume_activite', 'criteres' => $direct];
-                $data[] = ['outil' => 'resume_activite', 'criteres' => $direct, 'resultat' => $output];
-                $reply = $this->gemini->generateContents($this->withToolResult($history, $question, $output), [
+            // Bilan ou chiffres clairement demandés : outil lancé directement, Gemini ne fait que rédiger (voir askStream).
+            if ($direct = $this->directTool($scope, $question)) {
+                [$name, $criteria] = $direct;
+                $output = $tools->run($name, $criteria);
+                $used[] = ['outil' => $name, 'criteres' => $criteria];
+                $data[] = ['outil' => $name, 'criteres' => $criteria, 'resultat' => $output];
+                $reply = $this->gemini->generateContents($this->withToolResult($history, $question, $name, $output), [
                     'system' => $this->systemPrompt($scope), 'temperature' => 0.1, 'timeout' => 40, 'max_tokens' => self::MAX_OUTPUT_TOKENS,
                     'thinking_level' => config('services.gemini.thinking_level'), 'deadline' => $deadline,
                 ]);
@@ -180,15 +181,16 @@ class ManagementAssistantService
         $data = [];
         $model = null;
 
-        // Bilan d'activité clairement demandé : l'outil est lancé tout de suite et Gemini ne fait que rédiger
+        // Bilan ou chiffres clairement demandés : l'outil est lancé tout de suite et Gemini ne fait que rédiger
         // (un appel au lieu de deux : le premier ne servait qu'à choisir cet outil évident).
-        if ($direct = $this->directSummary($scope, $question)) {
-            $output = $tools->run('resume_activite', $direct);
-            $used[] = ['outil' => 'resume_activite', 'criteres' => $direct];
-            $data[] = ['outil' => 'resume_activite', 'criteres' => $direct, 'resultat' => $output];
+        if ($direct = $this->directTool($scope, $question)) {
+            [$name, $criteria] = $direct;
+            $output = $tools->run($name, $criteria);
+            $used[] = ['outil' => $name, 'criteres' => $criteria];
+            $data[] = ['outil' => $name, 'criteres' => $criteria, 'resultat' => $output];
             $full = '';
             $streamed = $this->gemini->streamContents(
-                $this->withToolResult($history, $question, $output),
+                $this->withToolResult($history, $question, $name, $output),
                 function (string $delta) use (&$full, $onDelta) {
                     $full .= $delta;
                     $onDelta($delta);
@@ -289,13 +291,15 @@ class ManagementAssistantService
     }
 
     /**
-     * Demande de bilan sans ambiguïté (« résumé des actions d'aujourd'hui », « que s'est-il passé hier ? ») :
-     * critères de resume_activite, ou null pour laisser Gemini choisir. Prudent : une date précise, une
-     * bibliothèque nommée, un document ou « mes actions » passent par le chemin normal.
+     * Question dont l'outil est évident (administrateur) : [outil, critères], ou null pour laisser Gemini choisir.
+     *  - bilan sans ambiguïté (« résumé des actions d'aujourd'hui », « que s'est-il passé hier ? ») → resume_activite ;
+     *  - chiffres des comptes et des membres (« combien d'étudiants avons-nous ? ») → statistiques_bibliotheque.
+     * Prudent : une date précise, une bibliothèque nommée, un document, une filière ou « mes actions »
+     * passent par le chemin normal.
      *
-     * @return array<string, string>|null
+     * @return array{0: string, 1: array<string, string>}|null
      */
-    private function directSummary(AssistantScope $scope, string $question): ?array
+    private function directTool(AssistantScope $scope, string $question): ?array
     {
         if (!$scope->isAdmin()) {
             return null;
@@ -316,10 +320,26 @@ class ManagementAssistantService
             }
         }
 
+        // « Combien d'étudiants / de membres / de comptes désactivés / de demandes en attente ? »
+        $asksCount = preg_match('/\b(combien|nombre|nombres|statistique|statistiques|chiffre|chiffres|effectif|effectifs|total)\b/', $q);
+        $aboutAccounts = preg_match('/\b(etudiants?|enseignants?|professeurs?|chercheurs?|membres?|utilisateurs?|comptes?|lecteurs?|inscrits?|abonnes?|administrateurs?|demandes?|avis|signalements?|categories?|auteurs?|bibliotheques)\b/', $q);
+        // Une filière, un niveau, « qui / liste » (noms attendus), une personne ou une bibliothèque nommée : Gemini choisit.
+        $precise = preg_match('/\b(qui|quels?|quelles?|liste|lister|noms?|filieres?|niveau|l[1-3]|m[12]|licence|master|doctorat|ecole|faculte|departement|historique)\b/', $q);
+
+        if ($asksCount && $aboutAccounts && !$ambiguous && !$precise && !$asksSummary) {
+            return ['statistiques_bibliotheque', $this->periodCriteria($q, false) ?? []];
+        }
+
         if (!$asksSummary || !$aboutActivity || $ambiguous) {
             return null;
         }
 
+        return ['resume_activite', $this->periodCriteria($q, true)];
+    }
+
+    /** Période citée dans la question (déjà normalisée) ; aujourd'hui par défaut si $todayByDefault. */
+    private function periodCriteria(string $q, bool $todayByDefault): ?array
+    {
         $now = CarbonImmutable::now(config('app.display_timezone', 'Indian/Antananarivo'));
 
         return match (true) {
@@ -327,14 +347,18 @@ class ManagementAssistantService
             (bool) preg_match('/\bhier\b/', $q) => ['date' => $now->subDay()->format('Y-m-d')],
             (bool) preg_match('/\bsemaine\b/', $q) => ['date_debut' => $now->startOfWeek()->format('Y-m-d'), 'date_fin' => $now->format('Y-m-d')],
             (bool) preg_match('/\bmois\b/', $q) => ['date_debut' => $now->startOfMonth()->format('Y-m-d'), 'date_fin' => $now->format('Y-m-d')],
-            default => ['date' => $now->format('Y-m-d')],
+            (bool) preg_match('/\baujourd\b|\bjournee\b/', $q), $todayByDefault => ['date' => $now->format('Y-m-d')],
+            default => null,
         };
     }
 
-    /** Conversation + question accompagnée du résultat de resume_activite, à rédiger sans autre outil. */
-    private function withToolResult(array $history, string $question, array $output): array
+    /** Conversation + question accompagnée du résultat de l'outil déjà lancé, à rédiger sans autre outil. */
+    private function withToolResult(array $history, string $question, string $tool, array $output): array
     {
-        $text = $question . "\n\nRÉSULTAT DE L'OUTIL resume_activite (données réelles déjà consultées pour toi ; n'appelle aucun autre outil, rédige le bilan selon la règle 14) :\n"
+        $how = $tool === 'resume_activite'
+            ? 'rédige le bilan selon la règle 14'
+            : "réponds uniquement à ce qui est demandé, en une ou deux phrases avec les chiffres exacts (règle 15)";
+        $text = $question . "\n\nRÉSULTAT DE L'OUTIL {$tool} (données réelles déjà consultées pour toi ; n'appelle aucun autre outil, {$how}) :\n"
             . json_encode($output, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
 
         return [...$this->historyContents($history), ['role' => 'user', 'parts' => [['text' => $text]]]];
@@ -364,7 +388,7 @@ class ManagementAssistantService
     private function outOfDomainMessage(AssistantScope $scope): string
     {
         return $scope->isAdmin()
-            ? "Je suis l'assistant de l'administration : je réponds uniquement sur les actions, l'historique et les mouvements de la bibliothèque (documents, bibliothèques, comptes, bibliothécaires, activité des membres). Votre question sort de ce domaine : reformulez-la en lien avec la gestion de la bibliothèque."
+            ? "Je suis l'assistant de l'administration : je réponds uniquement sur notre bibliothèque (documents, membres et comptes, bibliothèques, bibliothécaires, actions, activité et chiffres). Votre question sort de ce domaine : reformulez-la en lien avec la bibliothèque."
             : "Je suis l'assistant du bibliothécaire : je réponds uniquement sur la gestion des livres et documents et sur l'historique du travail de gestion. Votre question sort de ce domaine : reformulez-la en lien avec votre travail de bibliothécaire.";
     }
 
@@ -415,13 +439,17 @@ class ManagementAssistantService
         if ($scope->isAdmin()) {
             $role = "l'ADMINISTRATEUR. Tu es l'assistant de l'administration de la bibliothèque : tu peux interroger toutes les bibliothèques.";
             $domain = <<<'TXT'
-TON DOMAINE (et RIEN d'autre) : l'administration de la bibliothèque.
+TON DOMAINE (et RIEN d'autre) : l'administration de la bibliothèque — tu sais TOUT ce qui concerne notre bibliothèque, à condition de le consulter avec les outils.
 - toutes les actions de gestion et leur historique : documents (ajout, modification, publication, programmation, archivage, suppression, restauration, dépôts d'enseignants), bibliothèques, comptes (création, validation, désactivation, suppression), bibliothécaires, permissions, corbeille ;
 - qui a fait quoi, quand et dans quelle bibliothèque ;
 - tous les mouvements des membres dans la bibliothèque : consultations, connexions, questions posées à l'assistant documentaire, recherches, favoris ;
-- les chiffres de la bibliothèque (nombre et répartition des documents, bibliothèques, bibliothécaires).
+- les comptes et les membres : nombre d'étudiants, d'enseignants, de chercheurs, de membres, d'utilisateurs ; comptes actifs, désactivés, en corbeille ; qui sont-ils ; demandes de création de compte ;
+- les chiffres de la bibliothèque : documents, catégories, auteurs, bibliothèques, bibliothécaires, consultations, questions à l'IA, favoris, avis et signalements des utilisateurs.
+Toute question sur NOTRE bibliothèque (ses membres, ses comptes, ses documents, son activité, ses chiffres) est dans ton domaine : en cas de doute, consulte statistiques_bibliotheque plutôt que de refuser.
 TXT;
-            $summary = "\n14. « Résumé », « bilan », « récapitulatif », « toutes les actions », « que s'est-il passé » sur une période (aujourd'hui si rien n'est précisé) : appelle UNIQUEMENT resume_activite, une seule fois — il contient déjà la gestion, les membres et les connexions du personnel. Réponds par un court bilan en Markdown : une phrase avec le total, puis les rubriques non vides (### Gestion, ### Activité des membres, ### Connexions du personnel), chacune en quelques puces avec les chiffres, les noms et les documents les plus consultés. Ne liste pas chaque consultation une à une. Une rubrique vide se résume en une ligne (« Aucune action de gestion. »).";
+            $summary = "\n14. « Résumé », « bilan », « récapitulatif », « toutes les actions », « que s'est-il passé » sur une période (aujourd'hui si rien n'est précisé) : appelle UNIQUEMENT resume_activite, une seule fois — il contient déjà la gestion, les membres et les connexions du personnel. Réponds par un court bilan en Markdown : une phrase avec le total, puis les rubriques non vides (### Gestion, ### Activité des membres, ### Connexions du personnel), chacune en quelques puces avec les chiffres, les noms et les documents les plus consultés. Ne liste pas chaque consultation une à une. Une rubrique vide se résume en une ligne (« Aucune action de gestion. »)."
+                . "
+15. « Combien d'étudiants / d'enseignants / de membres / d'utilisateurs / de comptes », comptes actifs ou désactivés, demandes de compte, avis, signalements, catégories, auteurs, chiffres généraux : utilise statistiques_bibliotheque (avec la période si elle est précisée) et réponds directement par le chiffre demandé, en une ou deux phrases, sans détailler ce qui n'est pas demandé. « Qui sont les étudiants », « liste des membres », un compte précis : utilise rechercher_utilisateurs (donne le total puis les noms).";
             $extra = "\n11. Activité ou mouvements des MEMBRES (« qui a consulté… », « combien de consultations / connexions / recherches », « questions IA des membres », « favoris », « mouvements dans la bibliothèque ») : utilise rechercher_activite_membres (jamais rechercher_actions, qui ne couvre que la gestion).";
         } else {
             $role = "un BIBLIOTHÉCAIRE. Tu es l'assistant du bibliothécaire, spécialisé dans son travail de gestion (Bibliothèque Numérique Globale : toutes les bibliothèques).";
