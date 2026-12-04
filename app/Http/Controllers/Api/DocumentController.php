@@ -282,8 +282,13 @@ class DocumentController extends Controller
         abort_unless($this->userCanAccess($user, $document), 403, 'Droits insuffisants pour ce document.');
         abort_unless(Storage::disk('local')->exists($document->file_path), 404, 'Fichier introuvable.');
 
-        Consultation::create(['user_id' => $user->id, 'document_id' => $document->id]);
-        ActivityLogService::log($user->id, 'consultation_document', $document->title, $document);
+        // Le lecteur recharge le PDF à chaque ouverture de la page (et deux fois en développement, React StrictMode) :
+        // une seule consultation est comptée par lecteur et par document sur 30 minutes, sinon les statistiques
+        // et l'historique se remplissaient de doublons (12 consultations en 2 minutes pour une même lecture).
+        if (\Illuminate\Support\Facades\Cache::add("consultation:{$user->id}:{$document->id}", true, now()->addMinutes(30))) {
+            Consultation::create(['user_id' => $user->id, 'document_id' => $document->id]);
+            ActivityLogService::log($user->id, 'consultation_document', $document->title, $document);
+        }
 
         return $this->pdfResponse($document);
     }

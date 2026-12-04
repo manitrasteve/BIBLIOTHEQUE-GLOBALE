@@ -67,3 +67,21 @@ test('seul un bibliothécaire ou admin peut publier un document', function () {
 
     $response->assertStatus(403);
 });
+
+test('rouvrir le lecteur plusieurs fois ne compte qu\'une consultation par période de 30 minutes', function () {
+    Storage::fake('local');
+    $document = Document::factory()->create(['status' => 'publie', 'access_level' => 'authentifie', 'file_path' => 'documents/test.pdf']);
+    Storage::disk('local')->put($document->file_path, '%PDF-1.4 test');
+    $user = User::factory()->create(['is_active' => true]);
+
+    foreach (range(1, 3) as $i) {
+        $this->actingAs($user, 'sanctum')->get("/api/documents/{$document->slug}/stream")->assertOk();
+    }
+    expect(App\Models\Consultation::count())->toBe(1)
+        ->and(App\Models\ActivityLog::where('action', 'consultation_document')->count())->toBe(1);
+
+    // Après 30 minutes, une nouvelle lecture est comptée.
+    $this->travel(31)->minutes();
+    $this->actingAs($user, 'sanctum')->get("/api/documents/{$document->slug}/stream")->assertOk();
+    expect(App\Models\Consultation::count())->toBe(2);
+});
