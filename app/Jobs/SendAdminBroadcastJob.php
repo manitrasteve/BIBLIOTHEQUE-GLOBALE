@@ -79,7 +79,7 @@ class SendAdminBroadcastJob implements ShouldQueue
                 $ok++;
             } catch (\Throwable $e) {
                 $status = 'echec';
-                $error = $e->getMessage();
+                $error = \App\Support\Utf8::clean($e->getMessage());
                 $fail++;
             }
 

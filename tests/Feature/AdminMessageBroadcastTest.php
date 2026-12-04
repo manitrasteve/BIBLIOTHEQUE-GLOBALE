@@ -62,3 +62,20 @@ test('un envoi groupé sans destinataire actif est refusé avant toute tâche', 
 
     expect(AdminMessage::count())->toBe(0);
 });
+
+test('un échec SMTP avec un message Windows non UTF-8 est enregistré lisiblement', function () {
+    // Sous Windows, « Hôte inconnu » arrive en Windows-1252 : MySQL refusait de l'enregistrer et la tâche plantait.
+    Mail::shouldReceive('send')->andThrow(new RuntimeException("getaddrinfo for smtp.gmail.com failed: H\xF4te inconnu."));
+
+    $admin = User::factory()->create(['role' => 'administrateur', 'is_active' => true]);
+    User::factory()->create(['role' => 'etudiant', 'is_active' => true]);
+    Sanctum::actingAs($admin);
+
+    $this->postJson('/api/admin-messages', ['subject' => 'Info', 'message' => 'Test', 'send_to_all' => true])->assertCreated();
+
+    $recipient = AdminMessageRecipient::firstOrFail();
+    expect($recipient->status)->toBe('echec')
+        ->and(mb_check_encoding($recipient->error, 'UTF-8'))->toBeTrue()
+        ->and($recipient->error)->toContain('Hôte inconnu')
+        ->and(AdminMessage::first()->failure_count)->toBe(1);
+});

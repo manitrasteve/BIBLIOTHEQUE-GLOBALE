@@ -1047,7 +1047,7 @@ class AccountRequestController extends Controller
             } catch (\Throwable $e) {
                 $errors[] = [
                     'request_id' => $accountRequest->id,
-                    'message' => $e->getMessage(),
+                    'message' => \App\Support\Utf8::clean($e->getMessage()),
                 ];
             }
         }
