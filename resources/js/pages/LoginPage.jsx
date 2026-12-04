@@ -11,10 +11,12 @@ export default function LoginPage() {
     const [password, setPassword] = useState("");
     const [error, setError] = useState(null);
     const [loading, setLoading] = useState(false);
-    // Le navigateur remplit les champs de connexion dès l'ouverture de la page (identifiants enregistrés), même
-    // après une déconnexion. Il ne remplit pas un champ en lecture seule : chaque champ le reste jusqu'au clic.
-    const [emailUnlocked, setEmailUnlocked] = useState(false);
-    const [passwordUnlocked, setPasswordUnlocked] = useState(false);
+    // Le navigateur remplirait les champs dès l'ouverture de la page (identifiants enregistrés), même après une
+    // déconnexion. Il ne remplit pas un champ en lecture seule : les champs le restent jusqu'au premier clic.
+    // Au clic, LES DEUX champs s'ouvrent ensemble : le navigateur propose alors ses comptes enregistrés
+    // (autocomplete username / current-password), et le compte choisi remplit l'e-mail ET le mot de passe.
+    const [unlocked, setUnlocked] = useState(false);
+    const unlock = () => setUnlocked(true);
     const { login } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
@@ -84,15 +86,16 @@ export default function LoginPage() {
                         <h1 className="mt-2 font-display text-[26px] font-extrabold tracking-tight text-ink">Connexion</h1>
                         <p className="mt-1.5 text-sm text-ink-soft">Connectez-vous pour accéder à vos services personnalisés.</p>
 
-                        <form onSubmit={handleSubmit} autoComplete="off" className="mt-4 space-y-3">
+                        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
                             <AuthField
                                 label="Adresse e-mail"
                                 type="email"
+                                name="email"
                                 required
-                                autoComplete="off"
-                                readOnly={!emailUnlocked}
-                                onPointerDown={() => setEmailUnlocked(true)}
-                                onFocus={() => setEmailUnlocked(true)}
+                                autoComplete="username"
+                                readOnly={!unlocked}
+                                onPointerDown={unlock}
+                                onFocus={unlock}
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 placeholder="vous@exemple.com"
@@ -101,11 +104,12 @@ export default function LoginPage() {
                                 <AuthField
                                     label="Mot de passe"
                                     type="password"
+                                    name="password"
                                     required
-                                    autoComplete="off"
-                                    readOnly={!passwordUnlocked}
-                                    onPointerDown={() => setPasswordUnlocked(true)}
-                                    onFocus={() => setPasswordUnlocked(true)}
+                                    autoComplete="current-password"
+                                    readOnly={!unlocked}
+                                    onPointerDown={unlock}
+                                    onFocus={unlock}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
                                     placeholder="Votre mot de passe"
