@@ -464,3 +464,20 @@ test('historique_utilisateur retrace toutes les actions d’une autre personne, 
 
     expect(toolsFor($w->admin)->run('historique_utilisateur', ['nom' => 'Inconnu'])['trouve'])->toBeFalse();
 });
+
+test('le résumé contient la chronologie complète avec l’heure locale exacte de chaque action, membres compris', function () {
+    $w = toolsWorld();
+    $student = User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Etudiant']);
+    $tz = config('app.display_timezone');
+    // 06:01 UTC = 09:01 à Madagascar.
+    $at = fn (string $utc) => \Illuminate\Support\Carbon::parse(now($tz)->format('Y-m-d') . ' ' . $utc, $tz)->utc();
+    ActivityLog::create(['user_id' => $w->librarianA->id, 'action' => 'connexion', 'created_at' => $at('09:01:32')]);
+    ActivityLog::create(['user_id' => $student->id, 'action' => 'consultation_document', 'subject_label' => 'Algorithmique avancée', 'created_at' => $at('09:06:55')]);
+
+    $r = toolsFor($w->admin)->run('resume_activite', []);
+
+    expect($r['chronologie'])->toBe([
+        ['heure' => '09:01', 'personne' => 'Jean Dupont', 'role' => 'bibliothecaire', 'action' => 'Connexion'],
+        ['heure' => '09:06', 'personne' => 'Koto Etudiant', 'role' => 'etudiant', 'action' => "Consultation d'un document", 'element' => 'Algorithmique avancée'],
+    ])->and($r['chronologie_tronquee'])->toBeFalse();
+});

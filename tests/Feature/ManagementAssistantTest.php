@@ -371,3 +371,21 @@ test('la déconnexion est inscrite au journal', function () {
 
     expect(\App\Models\ActivityLog::where('user_id', $user->id)->where('action', 'deconnexion')->exists())->toBeTrue();
 });
+
+test('« les actions d’aujourd’hui » lance le bilan complet, sauf pour une personne précise', function () {
+    $w = assistantSetup();
+    User::factory()->create(['role' => 'bibliothecaire', 'is_active' => true, 'name' => 'Gaston Razafy']);
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiText('Bilan.'))]);
+
+    $result = assistant()->ask($w->admin, "quelles sont les actions qui se passent aujourd'hui ?");
+    expect($result['tools'][0]['outil'])->toBe('resume_activite')
+        ->and(Http::recorded()[0][0]->data())->not->toHaveKey('tools');
+
+    // Une personne nommée ou désignée par un pronom : Gemini choisit (historique_utilisateur).
+    foreach (["les actions de Gaston aujourd'hui", "qu'a-t-il fait aujourd'hui ?"] as $question) {
+        assistant()->ask($w->admin, $question);
+    }
+    expect(Http::recorded())->toHaveCount(3)
+        ->and(Http::recorded()[1][0]->data())->toHaveKey('tools')
+        ->and(Http::recorded()[2][0]->data())->toHaveKey('tools');
+});

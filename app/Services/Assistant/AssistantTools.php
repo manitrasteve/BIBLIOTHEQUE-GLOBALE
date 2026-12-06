@@ -74,6 +74,9 @@ class AssistantTools
     // Nombre maximum d'entrées du journal lues pour un résumé d'activité (au-delà : liste_tronquee).
     private const SUMMARY_LIMIT = 2000;
 
+    // Actions détaillées une à une (avec l'heure) dans la chronologie d'un résumé.
+    private const TIMELINE_LIMIT = 80;
+
     // Codes du journal qui ne sont ni des actions de gestion listées ni des mouvements de membres.
     private const OTHER_ACTION_LABELS = [
         'questions_revision' => 'Questions de révision générées', 'publication_page_accueil' => "Page d'accueil publiée",
@@ -629,6 +632,18 @@ class AssistantTools
         $isMember = fn (ActivityLog $l) => in_array($l->user?->role, self::MEMBER_ROLES, true);
         $countBy = fn ($items) => $items->countBy(fn (ActivityLog $l) => $label($l->action))->sortDesc()->all();
 
+        // Chronologie complète, heure par heure : sans elle, l'activité des membres n'était donnée qu'en
+        // compteurs et le modèle n'avait aucune heure réelle à citer. Bornée : au-delà, les plus récentes.
+        $multiDay = $this->local($range[0], 'Y-m-d') !== $this->local($range[1], 'Y-m-d');
+        $timeline = $logs->take(-self::TIMELINE_LIMIT)->map(fn (ActivityLog $l) => array_filter([
+            'date' => $multiDay ? $this->local($l->created_at, 'd/m/Y') : null,
+            'heure' => $this->local($l->created_at, 'H:i'),
+            'personne' => $l->user?->name ?? 'Utilisateur inconnu',
+            'role' => $l->user?->role,
+            'action' => $label($l->action),
+            'element' => $l->subject_label,
+        ]))->values();
+
         $members = $logs->filter($isMember);
         $staff = $logs->reject($isMember);
         $staffSessions = $staff->whereIn('action', self::SESSION_ACTIONS);
@@ -642,7 +657,8 @@ class AssistantTools
             'gestion' => [
                 'total' => $management->count(),
                 'par_action' => $countBy($management),
-                'detail' => $management->take(20)->map(fn (ActivityLog $l) => [
+                'detail' => $management->take(-20)->map(fn (ActivityLog $l) => [
+                    'date' => $this->local($l->created_at, 'd/m/Y'),
                     'heure' => $this->local($l->created_at, 'H:i'),
                     'action' => $label($l->action),
                     'par' => $l->user?->name ?? 'Utilisateur inconnu',
@@ -667,6 +683,9 @@ class AssistantTools
                 'heures' => $items->where('action', 'connexion')->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
                 'deconnexions' => $items->where('action', 'deconnexion')->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
             ]))->values()->all(),
+            'heures' => 'Heures locales (' . $this->timezone() . '), exactes, tirées du journal.',
+            'chronologie' => $timeline->all(),
+            'chronologie_tronquee' => $logs->count() > self::TIMELINE_LIMIT ? 'Seules les ' . self::TIMELINE_LIMIT . ' actions les plus récentes sur ' . $logs->count() . ' sont détaillées.' : false,
             'perimetre' => $this->perimeter($ids),
         ];
     }

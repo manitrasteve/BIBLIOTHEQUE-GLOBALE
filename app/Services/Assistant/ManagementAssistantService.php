@@ -340,11 +340,39 @@ class ManagementAssistantService
             return ['statistiques_bibliotheque', $this->periodCriteria($q, false) ?? []];
         }
 
-        if (!$asksSummary || !$aboutActivity || $ambiguous) {
+        // « Quelles sont les actions d'aujourd'hui ? », « qu'est-ce qui se passe aujourd'hui ? » : bilan complet,
+        // sinon le modèle pouvait choisir rechercher_actions, qui ne couvre que la gestion (réponse incomplète).
+        $asksEvents = preg_match('/\b(actions?|activites?|historique|evenements?|mouvements?)\b|\bse passe\b|\bs est passe\b/', $q)
+            && $this->periodCriteria($q, false) !== null;
+        if (!(($asksSummary && $aboutActivity) || $asksEvents) || $ambiguous || $aboutSelf) {
+            return null;
+        }
+
+        // Une personne précise (« les actions de Gaston », « ce qu'il a fait ») : historique_utilisateur, choisi
+        // par Gemini. Vérifié en dernier : la recherche des noms n'a lieu que pour une question de bilan.
+        if (preg_match('/\b(il|elle|ils|elles|lui|leur)\b/', $q) || $this->mentionsPerson($q)) {
             return null;
         }
 
         return ['resume_activite', $this->periodCriteria($q, true)];
+    }
+
+    /** La question (déjà normalisée) contient-elle le nom ou le prénom d'un compte existant ? */
+    private function mentionsPerson(string $q): bool
+    {
+        $words = array_flip(explode(' ', $q));
+        $names = User::withTrashed()->pluck('name');
+
+        foreach ($names as $name) {
+            foreach (explode(' ', preg_replace('/[^a-z0-9 ]+/', ' ', mb_strtolower(\Illuminate\Support\Str::ascii((string) $name)))) as $part) {
+                // Mots courts ou courants (« Admin », « BM »…) ignorés : ils ne désignent personne.
+                if (strlen($part) >= 4 && isset($words[$part]) && !in_array($part, ['administrateur', 'admin', 'bibliotheque', 'bibliothecaire'], true)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** Rôle cité dans la question (déjà normalisée), sans ambiguïté ; null si aucun ou plusieurs. */
@@ -473,7 +501,9 @@ TON DOMAINE (et RIEN d'autre) : l'administration de la bibliothèque — tu sais
 - les chiffres de la bibliothèque : documents, catégories, auteurs, bibliothèques, bibliothécaires, consultations, questions à l'IA, favoris, avis et signalements des utilisateurs.
 Toute question sur NOTRE bibliothèque (ses membres, ses comptes, ses documents, son activité, ses chiffres) est dans ton domaine : en cas de doute, consulte statistiques_bibliotheque plutôt que de refuser.
 TXT;
-            $summary = "\n14. « Résumé », « bilan », « récapitulatif », « toutes les actions », « que s'est-il passé » sur une période (aujourd'hui si rien n'est précisé) : appelle UNIQUEMENT resume_activite, une seule fois — il contient déjà la gestion, les membres et les connexions du personnel. Réponds par un court bilan en Markdown : une phrase avec le total, puis les rubriques non vides (### Gestion, ### Activité des membres, ### Connexions du personnel), chacune en quelques puces avec les chiffres, les noms et les documents les plus consultés. Ne liste pas chaque consultation une à une. Une rubrique vide se résume en une ligne (« Aucune action de gestion. »)."
+            $summary = "\n14. « Résumé », « bilan », « récapitulatif », « toutes les actions », « les actions d'aujourd'hui », « que s'est-il passé / qu'est-ce qui se passe » sur une période (aujourd'hui si rien n'est précisé), sans personne précise : appelle UNIQUEMENT resume_activite, une seule fois — il contient la gestion, les membres, les connexions du personnel et la chronologie complète. Pour un résumé ou un bilan : une phrase avec le total, puis les rubriques non vides (### Gestion, ### Activité des membres, ### Connexions du personnel), chacune en quelques puces avec les chiffres, les noms, les heures et les documents les plus consultés. Si la question demande les actions, l'historique, le déroulé ou les heures : liste la chronologie dans l'ordre, une puce par action au format « HH:MM — Personne (rôle) : action « élément » ». Une rubrique vide se résume en une ligne (« Aucune action de gestion. »)."
+                . "
+18. HEURES : n'écris QUE des heures présentes dans les résultats (champs heure, heures, connexions, deconnexions, derniere_activite), recopiées à l'identique au format HH:MM. N'arrondis pas, ne déduis pas, n'estime jamais une heure ; si une action n'a pas d'heure dans les résultats, n'en donne pas. Les heures sont déjà en heure locale : ne les convertis pas."
                 . "
 15. « Combien d'étudiants / d'enseignants / de membres / d'utilisateurs / de comptes », comptes actifs ou désactivés, demandes de compte, avis, signalements, catégories, auteurs, chiffres généraux : utilise statistiques_bibliotheque (avec la période si elle est précisée) et réponds directement par le chiffre demandé, en une ou deux phrases, sans détailler ce qui n'est pas demandé. « Qui sont les étudiants », « liste des membres », un compte précis : utilise rechercher_utilisateurs (donne le total puis les noms)."
                 . "
