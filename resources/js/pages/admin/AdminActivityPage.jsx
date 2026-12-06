@@ -4,6 +4,7 @@ import { usePageRefresh } from "../../context/RefreshContext";
 import {
     History,
     LogIn,
+    LogOut,
     Eye,
     Sparkles,
     UserPlus,
@@ -122,6 +123,11 @@ const ACTION_CONFIG = {
     connexion: {
         label: "Connexion",
         icon: LogIn,
+    },
+
+    deconnexion: {
+        label: "Déconnexion",
+        icon: LogOut,
     },
 
     consultation_document: {

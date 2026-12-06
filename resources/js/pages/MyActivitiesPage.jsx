@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
     Activity,
     LogIn,
+    LogOut,
     Eye,
     Sparkles,
     Heart,
@@ -23,6 +24,7 @@ import LocalTimeFilters, { EMPTY_TIME_FILTERS } from "../components/LocalTimeFil
 // Seules les actions réellement enregistrées par le système sont affichées.
 const ACTION_CONFIG = {
     connexion: { label: "Connexion", icon: LogIn },
+    deconnexion: { label: "Déconnexion", icon: LogOut },
     consultation_document: { label: "Document consulté", icon: Eye },
     question_ia: { label: "Question à l'Assistant IA", icon: Sparkles },
     ajout_favori: { label: "Favori ajouté", icon: Heart },

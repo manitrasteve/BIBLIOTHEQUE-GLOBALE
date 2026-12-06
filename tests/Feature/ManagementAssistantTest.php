@@ -350,3 +350,24 @@ test('la consigne de l’administrateur couvre les comptes et les membres', func
     $system = Http::recorded()[0][0]->data()['systemInstruction']['parts'][0]['text'];
     expect($system)->toContain("nombre d'étudiants")->toContain('statistiques_bibliotheque')->toContain('rechercher_utilisateurs');
 });
+
+test('« le bibliothécaire en ligne aujourd’hui » : présence lancée directement avec le rôle, un seul appel à Gemini', function () {
+    $w = assistantSetup();
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiText('Personne n’est en ligne.'))]);
+
+    $result = assistant()->ask($w->admin, "donne moi le nom du bibliothecaire qui est en ligne aujourd'hui");
+
+    Http::assertSentCount(1);
+    expect(Http::recorded()[0][0]->data())->not->toHaveKey('tools')
+        ->and($result['tools'][0]['outil'])->toBe('utilisateurs_en_ligne')
+        ->and($result['tools'][0]['criteres'])->toBe(['role' => 'bibliothecaire', 'date' => now(config('app.display_timezone'))->format('Y-m-d')]);
+});
+
+test('la déconnexion est inscrite au journal', function () {
+    $user = User::factory()->create(['role' => 'etudiant', 'is_active' => true]);
+    $token = $user->createToken('api')->plainTextToken;
+
+    $this->withToken($token)->postJson('/api/logout')->assertOk();
+
+    expect(\App\Models\ActivityLog::where('user_id', $user->id)->where('action', 'deconnexion')->exists())->toBeTrue();
+});

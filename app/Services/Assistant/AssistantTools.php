@@ -41,7 +41,17 @@ class AssistantTools
 
     private const USER_ROLES = ['etudiant', 'enseignant', 'chercheur', 'bibliothecaire', 'administrateur'];
 
-    private const MEMBER_ACTIONS =['connexion', 'consultation_document', 'question_ia', 'recherche', 'ajout_favori', 'retrait_favori'];
+    private const MEMBER_ACTIONS = ['connexion', 'deconnexion', 'consultation_document', 'question_ia', 'recherche', 'ajout_favori', 'retrait_favori'];
+
+    // Ouverture et fermeture de session : ni gestion, ni activité dans le fonds.
+    private const SESSION_ACTIONS = ['connexion', 'deconnexion'];
+
+    // « En ligne » = une requête authentifiée dans ce délai. Un onglet visible interroge le serveur toutes
+    // les 20 s (cloche des notifications) : 5 minutes laissent de la marge sans compter une session oubliée.
+    private const ONLINE_MINUTES = 5;
+
+    // Personnes de même nom renvoyées au plus par historique_utilisateur.
+    private const PERSON_LIMIT = 5;
 
     private const ACTION_LABELS = [
         'creation_document' => 'Document ajouté', 'modification_document' => 'Document modifié', 'publication_document' => 'Document publié', 'programmation_document' => 'Publication programmée', 'annulation_programmation_document' => 'Programmation annulée',
@@ -73,7 +83,7 @@ class AssistantTools
 
     // Libellés des actions propres à l'historique PERSONNEL (les autres codes sont affichés sous une forme lisible).
     private const OWN_ACTION_LABELS = [
-        'connexion' => 'Connexion', 'consultation_document' => "Consultation d'un document", 'question_ia' => "Question à l'assistant IA",
+        'connexion' => 'Connexion', 'deconnexion' => 'Déconnexion', 'consultation_document' => "Consultation d'un document", 'question_ia' => "Question à l'assistant IA",
         'ajout_favori' => 'Ajout aux favoris', 'retrait_favori' => 'Retrait des favoris', 'recherche' => 'Recherche',
     ];
 
@@ -191,6 +201,24 @@ class AssistantTools
                     'etat' => $enum('État du compte.', ['actif', 'desactive', 'mot_de_passe_non_cree']),
                     'filiere' => $string('Filière ou école (ou partie).'),
                 ] + $library + $dates],
+            ], [
+                // « Qui est en ligne ? » : sans cet outil, le modèle prenait les connexions du jour pour des
+                // personnes en ligne, alors qu'elles s'étaient déconnectées depuis.
+                'name' => 'utilisateurs_en_ligne',
+                'description' => "Qui est EN LIGNE maintenant (session ouverte et activité sur la plateforme dans les " . self::ONLINE_MINUTES . " dernières minutes) et qui s'est CONNECTÉ sur une période (aujourd'hui par défaut), avec les heures de connexion et de déconnexion, l'état actuel de chacun (en ligne, session ouverte mais inactive, déconnecté) et son nombre d'actions. À utiliser pour « qui est en ligne », « qui est connecté », « les étudiants / bibliothécaires connectés aujourd'hui », « est-ce que X est en ligne ».",
+                'parameters' => ['type' => 'OBJECT', 'properties' => [
+                    'role' => $enum('Rôle des personnes.', self::USER_ROLES),
+                    'nom' => $string('Nom (ou partie du nom) d\'une personne précise.'),
+                ] + $dates],
+            ], [
+                // Historique complet d'UNE personne (gestion + connexions + consultations…). Sans lui,
+                // « toutes les tâches qu'il fait » sur un bibliothécaire renvoyait l'historique de l'administrateur.
+                'name' => 'historique_utilisateur',
+                'description' => "TOUTES les actions d'une personne précise désignée par son nom (bibliothécaire, administrateur, étudiant, enseignant, chercheur) : connexions, déconnexions, actions de gestion (documents, comptes…), consultations, questions à l'IA, favoris, recherches, avec l'heure de chacune. À utiliser pour « qu'a fait X », « les tâches / actions de X aujourd'hui », « historique de X », et quand la question désigne par « il », « elle », « lui » une personne citée juste avant. Jamais pour le compte connecté lui-même (mon_historique).",
+                'parameters' => ['type' => 'OBJECT', 'properties' => [
+                    'nom' => $string('Nom (ou partie du nom) de la personne.'),
+                    'role' => $enum('Rôle de la personne, si connu.', self::USER_ROLES),
+                ] + $dates, 'required' => ['nom']],
             ]] : []),
             [
                 'name' => 'aucune_donnee_necessaire',
@@ -225,6 +253,8 @@ class AssistantTools
                 'resume_activite' => $this->resumeActivite($args),
                 'statistiques_bibliotheque' => $this->statistiquesBibliotheque($args),
                 'rechercher_utilisateurs' => $this->rechercherUtilisateurs($args),
+                'utilisateurs_en_ligne' => $this->utilisateursEnLigne($args),
+                'historique_utilisateur' => $this->historiqueUtilisateur($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
                 'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
                 'activite_membres_reservee' => ['hors_perimetre' => true, 'message' => "Les mouvements des membres sont réservés à l'administrateur."],
@@ -595,14 +625,14 @@ class AssistantTools
         $truncated = $logs->count() > self::SUMMARY_LIMIT;
         $logs = $logs->take(self::SUMMARY_LIMIT);
 
-        $label = fn (string $action) => self::ACTION_LABELS[$action] ?? self::OWN_ACTION_LABELS[$action] ?? self::OTHER_ACTION_LABELS[$action] ?? Str::ucfirst(str_replace('_', ' ', $action));
+        $label = fn (string $action) => $this->actionLabel($action);
         $isMember = fn (ActivityLog $l) => in_array($l->user?->role, self::MEMBER_ROLES, true);
         $countBy = fn ($items) => $items->countBy(fn (ActivityLog $l) => $label($l->action))->sortDesc()->all();
 
         $members = $logs->filter($isMember);
         $staff = $logs->reject($isMember);
-        $staffLogins = $staff->where('action', 'connexion');
-        $management = $staff->where('action', '!=', 'connexion');
+        $staffSessions = $staff->whereIn('action', self::SESSION_ACTIONS);
+        $management = $staff->whereNotIn('action', self::SESSION_ACTIONS);
 
         return [
             'trouve' => true,
@@ -631,11 +661,12 @@ class AssistantTools
                 'documents_les_plus_consultes' => $members->where('action', 'consultation_document')
                     ->countBy('subject_label')->sortDesc()->take(5)->all(),
             ],
-            'connexions_personnel' => $staffLogins->groupBy('user_id')->map(fn ($items) => [
+            'connexions_personnel' => $staffSessions->groupBy('user_id')->map(fn ($items) => array_filter([
                 'nom' => $items->first()->user?->name ?? 'Utilisateur inconnu',
                 'role' => $items->first()->user?->role,
-                'heures' => $items->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
-            ])->values()->all(),
+                'heures' => $items->where('action', 'connexion')->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
+                'deconnexions' => $items->where('action', 'deconnexion')->map(fn (ActivityLog $l) => $this->local($l->created_at, 'H:i'))->unique()->values()->all(),
+            ]))->values()->all(),
             'perimetre' => $this->perimeter($ids),
         ];
     }
@@ -772,6 +803,191 @@ class AssistantTools
         ];
     }
 
+    /**
+     * Qui est en ligne MAINTENANT (jeton Sanctum valide utilisé il y a moins de ONLINE_MINUTES) et qui s'est
+     * connecté sur la période, avec son état actuel. Une déconnexion supprime le jeton : une personne
+     * connectée ce matin puis déconnectée n'est donc plus « en ligne ». Admin seulement.
+     */
+    private function utilisateursEnLigne(array $args): array
+    {
+        if (!$this->scope->isAdmin()) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "Les connexions des utilisateurs sont réservées à l'administrateur."];
+        }
+
+        $role = $this->choice($args, 'role', self::USER_ROLES);
+        $name = $this->text($args, 'nom');
+        $range = $this->dateRange($args) ?? $this->todayRange();
+        $now = CarbonImmutable::now();
+        $onlineSince = $now->subMinutes(self::ONLINE_MINUTES);
+
+        // Personnes visées (comptes supprimés compris pour l'historique des connexions).
+        $people = User::withTrashed()
+            ->when($role, fn ($q) => $q->where('role', $role))
+            ->when($name, fn ($q) => $q->where('name', 'like', Like::contains($name)));
+
+        // Dernière requête authentifiée de chacun, sur ses jetons encore valides.
+        $lastSeen = $this->validTokens()
+            ->whereIn('tokenable_id', (clone $people)->select('id'))
+            ->selectRaw('tokenable_id, MAX(last_used_at) as last_used')
+            ->groupBy('tokenable_id')
+            ->pluck('last_used', 'tokenable_id')
+            ->map(fn ($at) => CarbonImmutable::parse($at));
+
+        $sessions = ActivityLog::query()
+            ->whereIn('action', self::SESSION_ACTIONS)
+            ->whereBetween('created_at', $range)
+            ->whereIn('user_id', (clone $people)->select('id'))
+            ->orderBy('created_at')->orderBy('id')
+            ->get(['user_id', 'action', 'created_at']);
+
+        $ids = $sessions->pluck('user_id')->merge($lastSeen->keys())->unique()->values();
+        $users = User::withTrashed()->whereIn('id', $ids)->get(['id', 'name', 'role', 'deleted_at'])->keyBy('id');
+        $actions = ActivityLog::query()->whereBetween('created_at', $range)->whereIn('user_id', $sessions->pluck('user_id')->unique())
+            ->selectRaw('user_id, COUNT(*) as total')->groupBy('user_id')->pluck('total', 'user_id');
+
+        // Un jeton reste valable 30 jours sans déconnexion : une session restée ouverte un autre jour,
+        // jamais réutilisée depuis, n'est pas une présence.
+        $todayStart = $this->todayRange()[0];
+        $state = function (int $id) use ($lastSeen, $onlineSince, $todayStart): string {
+            $seen = $lastSeen[$id] ?? null;
+
+            return match (true) {
+                $seen === null, $seen->lt($todayStart) => 'déconnecté',
+                $seen->gte($onlineSince) => 'en ligne',
+                default => 'session ouverte mais inactive depuis ' . $this->local($seen, 'H:i'),
+            };
+        };
+        $person = fn (int $id) => array_filter([
+            'nom' => $users[$id]->name ?? 'Utilisateur inconnu',
+            'role' => $users[$id]->role ?? null,
+            'est_vous' => $id === $this->scope->userId ?: null,
+            'compte_supprime' => isset($users[$id]) && $users[$id]->deleted_at ? true : null,
+        ]);
+
+        $online = $lastSeen->filter(fn (CarbonImmutable $at, $id) => $at->gte($onlineSince) && isset($users[$id]) && !$users[$id]->deleted_at)
+            ->sortDesc()
+            ->map(fn (CarbonImmutable $at, $id) => $person($id) + ['derniere_activite' => $this->local($at, 'H:i')])
+            ->values();
+
+        $connected = $sessions->groupBy('user_id')->map(fn ($items, $id) => $person($id) + array_filter([
+            'connexions' => $items->where('action', 'connexion')->map(fn ($l) => $this->local($l->created_at, 'H:i'))->values()->all(),
+            'deconnexions' => $items->where('action', 'deconnexion')->map(fn ($l) => $this->local($l->created_at, 'H:i'))->values()->all(),
+            'etat_actuel' => $state($id),
+            'actions_sur_la_periode' => (int) ($actions[$id] ?? 0),
+        ]))->filter(fn ($p) => !empty($p['connexions']) || !empty($p['deconnexions']))->values();
+
+        return [
+            'trouve' => $online->isNotEmpty() || $connected->isNotEmpty(),
+            'heure_actuelle' => $this->local($now, 'H:i'),
+            'definitions' => "« en_ligne_maintenant » : session ouverte et activité dans les " . self::ONLINE_MINUTES . " dernières minutes. « connectes_sur_la_periode » : personnes qui se sont connectées sur la période, même si elles se sont déconnectées depuis (voir etat_actuel). Une personne absente de en_ligne_maintenant n'est PAS en ligne.",
+            'filtres' => array_filter(['role' => $role, 'nom' => $name]),
+            'en_ligne_maintenant' => ['total' => $online->count(), 'personnes' => $online->take(self::STAFF_LIMIT)->all()],
+            'periode' => $this->periodLabel($range),
+            'connectes_sur_la_periode' => [
+                'total' => $connected->count(),
+                'par_role' => $connected->countBy('role')->all(),
+                'personnes' => $connected->take(self::STAFF_LIMIT)->all(),
+            ],
+        ];
+    }
+
+    /** Toutes les actions d'une personne nommée (tous types), groupées par personne si le nom en désigne plusieurs. Admin seulement. */
+    private function historiqueUtilisateur(array $args): array
+    {
+        if (!$this->scope->isAdmin()) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "L'historique détaillé d'une personne est réservé à l'administrateur."];
+        }
+
+        $name = $this->text($args, 'nom');
+        if ($name === null) {
+            throw new InvalidToolArguments('Le nom de la personne est obligatoire.');
+        }
+        $role = $this->choice($args, 'role', self::USER_ROLES);
+        $range = $this->dateRange($args);
+
+        $matches = User::withTrashed()
+            ->where('name', 'like', Like::contains($name))
+            ->when($role, fn ($q) => $q->where('role', $role))
+            ->orderBy('name')
+            ->limit(self::PERSON_LIMIT + 1)
+            ->get(['id', 'name', 'role', 'deleted_at']);
+
+        $filters = array_filter(['nom' => $name, 'role' => $role, 'entre' => $range ? [$this->local($range[0]), $this->local($range[1])] : null]);
+
+        if ($matches->isEmpty()) {
+            return ['trouve' => false, 'total' => 0, 'filtres' => $filters, 'message' => "Aucun compte ne correspond à « {$name} » dans les données disponibles."];
+        }
+
+        // Nom exact parmi plusieurs résultats (« Jean » / « Jean Dupont ») : on garde la personne nommée.
+        $exact = $matches->filter(fn (User $u) => Str::ascii(mb_strtolower($u->name)) === Str::ascii(mb_strtolower($name)));
+        $people = ($exact->isNotEmpty() ? $exact : $matches)->take(self::PERSON_LIMIT);
+
+        $result = $people->map(function (User $u) use ($range) {
+            $query = ActivityLog::query()->where('user_id', $u->id)->when($range, fn ($q) => $q->whereBetween('created_at', $range));
+            $total = (clone $query)->count();
+            $logs = $query->orderByDesc('created_at')->orderByDesc('id')->limit(self::LOG_LIMIT)->get();
+            $byAction = (clone $query)->selectRaw('action, COUNT(*) as total')->groupBy('action')->orderByDesc('total')->pluck('total', 'action');
+
+            return array_filter([
+                'nom' => $u->name,
+                'role' => $u->role,
+                'compte_supprime' => $u->deleted_at ? true : null,
+                'total_actions' => $total,
+                'affichees' => $logs->count(),
+                'par_type_action' => $byAction->mapWithKeys(fn ($n, $a) => [$this->actionLabel($a) => (int) $n])->all(),
+                // Ordre chronologique : plus naturel pour raconter une journée.
+                'actions' => $logs->reverse()->map(fn (ActivityLog $l) => array_filter([
+                    'date' => $this->local($l->created_at, 'Y-m-d'),
+                    'heure' => $this->local($l->created_at, 'H:i'),
+                    'action' => $this->actionLabel($l->action),
+                    'element' => $l->subject_label ?? ($l->description && !in_array($l->action, self::SESSION_ACTIONS, true) ? mb_substr($l->description, 0, 120) : null),
+                    'modifications' => $this->compactChanges($l->changes),
+                ]))->values()->all(),
+            ], fn ($v) => $v !== null);
+        })->values();
+
+        return [
+            'trouve' => true,
+            'total' => (int) $result->sum('total_actions'),
+            'plusieurs_personnes' => $people->count() > 1,
+            'personnes_tronquees' => $matches->count() > self::PERSON_LIMIT,
+            'periode' => $range ? $this->periodLabel($range) : 'tout l\'historique',
+            'filtres' => $filters,
+            'personnes' => $result->all(),
+        ];
+    }
+
+    /** Jetons d'API encore valides : non supprimés (une déconnexion les supprime) et non expirés. */
+    private function validTokens(): Builder
+    {
+        $minutes = (int) config('sanctum.expiration');
+
+        return \Laravel\Sanctum\PersonalAccessToken::query()
+            ->where('tokenable_type', (new User())->getMorphClass())
+            ->whereNotNull('last_used_at')
+            ->where(fn ($q) => $q->whereNull('expires_at')->orWhere('expires_at', '>', now()))
+            ->when($minutes > 0, fn ($q) => $q->where('created_at', '>', now()->subMinutes($minutes)));
+    }
+
+    private function actionLabel(string $action): string
+    {
+        return self::ACTION_LABELS[$action] ?? self::OWN_ACTION_LABELS[$action] ?? self::OTHER_ACTION_LABELS[$action] ?? Str::ucfirst(str_replace('_', ' ', $action));
+    }
+
+    private function todayRange(): array
+    {
+        $today = CarbonImmutable::now($this->timezone());
+
+        return [$today->startOfDay()->utc(), $today->endOfDay()->utc()];
+    }
+
+    private function periodLabel(array $range): string
+    {
+        return $this->local($range[0], 'd/m/Y') === $this->local($range[1], 'd/m/Y')
+            ? 'le ' . $this->local($range[0], 'd/m/Y')
+            : 'du ' . $this->local($range[0], 'd/m/Y') . ' au ' . $this->local($range[1], 'd/m/Y');
+    }
+
     private function aucuneDonnee(): array
     {
         return [
@@ -784,6 +1000,8 @@ class AssistantTools
                 'rechercher toutes les actions de gestion (documents, bibliothèques, comptes, permissions, corbeille) et qui les a faites',
                 'lister les bibliothèques', 'lister les bibliothécaires (nombre, noms, date de création des comptes)',
                 'consulter les mouvements des membres : consultations, connexions, questions IA, recherches, favoris',
+                'dire qui est en ligne maintenant et qui s\'est connecté aujourd\'hui (ou un autre jour)',
+                'retracer toutes les actions d\'une personne précise',
                 'consulter votre propre historique (tout, aujourd\'hui ou une date)',
             ] : [
                 'compter et répartir les livres et documents (par statut, type, catégorie)', 'rechercher un livre ou un document',

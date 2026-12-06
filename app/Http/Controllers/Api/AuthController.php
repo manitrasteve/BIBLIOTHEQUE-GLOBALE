@@ -57,6 +57,10 @@ class AuthController extends Controller
     {
         $request->user()->currentAccessToken()?->delete();
 
+        // Sans cette trace, le journal ne montrait que des connexions : impossible de savoir qui était
+        // reparti, et l'assistant d'administration prenait toute connexion du jour pour une présence.
+        ActivityLogService::log($request->user()->id, 'deconnexion', 'Déconnexion de la plateforme');
+
         return response()->json([
             'message' => 'Déconnecté.',
         ]);

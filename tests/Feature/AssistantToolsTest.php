@@ -260,7 +260,7 @@ test('les déclarations d\'outils : le bibliothécaire a désormais le même pé
     $adminNames = collect(toolsFor($w->admin)->declarations())->pluck('name')->all();
     $librarianDeclarations = collect(toolsFor($w->librarianA)->declarations());
 
-    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'statistiques_bibliotheque', 'rechercher_utilisateurs', 'aucune_donnee_necessaire', 'question_hors_domaine']);
+    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'statistiques_bibliotheque', 'rechercher_utilisateurs', 'utilisateurs_en_ligne', 'historique_utilisateur', 'aucune_donnee_necessaire', 'question_hors_domaine']);
     expect(json_encode(toolsFor($w->admin)->declarations()))->toContain('"bibliotheque"')->toContain('permissions_modifiees');
     // Le bibliothécaire a désormais aussi le paramètre « bibliotheque » (compte global)...
     expect(json_encode($librarianDeclarations->all()))->toContain('"bibliotheque"')
@@ -410,4 +410,57 @@ test('recherche de comptes par rôle, nom et état', function () {
         ->and(collect($students['comptes'])->pluck('nom')->all())->toEqualCanonicalizing(['Koto Rakoto', 'Vola Rabe'])
         ->and(toolsFor($w->admin)->run('rechercher_utilisateurs', ['role' => 'etudiant', 'etat' => 'desactive'])['comptes'][0]['nom'])->toBe('Vola Rabe')
         ->and(toolsFor($w->admin)->run('rechercher_utilisateurs', ['nom' => 'personne'])['trouve'])->toBeFalse();
+});
+
+// ---------- Présence et historique d'une personne ----------
+
+test('« en ligne » ne compte que les sessions actives : une personne connectée puis déconnectée ne l’est plus', function () {
+    $w = toolsWorld();
+    $student = User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Etudiant']);
+    $teacher = User::factory()->create(['role' => 'enseignant', 'is_active' => true, 'name' => 'Vola Enseignante']);
+    $researcher = User::factory()->create(['role' => 'chercheur', 'is_active' => true, 'name' => 'Rado Chercheur']);
+
+    // Étudiant : connecté ce matin, session utilisée à l'instant → en ligne.
+    ActivityLogService::log($student->id, 'connexion');
+    $student->createToken('api')->accessToken->forceFill(['last_used_at' => now()->subMinute()])->save();
+    // Enseignant : connecté puis déconnecté (jeton supprimé, déconnexion journalisée).
+    ActivityLogService::log($teacher->id, 'connexion');
+    ActivityLogService::log($teacher->id, 'deconnexion');
+    // Chercheur : connecté aujourd'hui, mais seule reste une vieille session d'il y a deux jours.
+    ActivityLogService::log($researcher->id, 'connexion');
+    $researcher->createToken('api')->accessToken->forceFill(['last_used_at' => now()->subDays(2)])->save();
+
+    $result = toolsFor($w->admin)->run('utilisateurs_en_ligne', []);
+    $states = collect($result['connectes_sur_la_periode']['personnes'])->pluck('etat_actuel', 'nom');
+
+    expect(collect($result['en_ligne_maintenant']['personnes'])->pluck('nom')->all())->toBe(['Koto Etudiant'])
+        ->and($result['connectes_sur_la_periode']['total'])->toBe(3)
+        ->and($states['Koto Etudiant'])->toBe('en ligne')
+        ->and($states['Vola Enseignante'])->toBe('déconnecté')
+        ->and($states['Rado Chercheur'])->toBe('déconnecté');
+
+    // Filtre par rôle.
+    $teachers = toolsFor($w->admin)->run('utilisateurs_en_ligne', ['role' => 'enseignant']);
+    expect($teachers['en_ligne_maintenant']['total'])->toBe(0)
+        ->and($teachers['connectes_sur_la_periode']['personnes'][0])->toHaveKey('deconnexions');
+
+    // Réservé à l'administrateur, et l'outil n'est pas proposé au bibliothécaire.
+    expect(toolsFor($w->librarianA)->run('utilisateurs_en_ligne', [])['hors_perimetre'])->toBeTrue()
+        ->and(collect(toolsFor($w->librarianA)->declarations())->pluck('name'))->not->toContain('utilisateurs_en_ligne')->not->toContain('historique_utilisateur');
+});
+
+test('historique_utilisateur retrace toutes les actions d’une autre personne, jamais celles du demandeur', function () {
+    $w = toolsWorld();
+    ActivityLogService::log($w->admin->id, 'publication_document', null, $w->algo);
+    ActivityLogService::log($w->librarianA->id, 'connexion');
+    ActivityLogService::log($w->librarianA->id, 'modification_document', null, $w->algo);
+
+    $result = toolsFor($w->admin)->run('historique_utilisateur', ['nom' => 'Jean', 'date' => now(config('app.display_timezone'))->format('Y-m-d')]);
+
+    expect($result['trouve'])->toBeTrue()
+        ->and($result['personnes'])->toHaveCount(1)
+        ->and($result['personnes'][0]['nom'])->toBe('Jean Dupont')
+        ->and(collect($result['personnes'][0]['actions'])->pluck('action')->all())->toBe(['Connexion', 'Document modifié']);
+
+    expect(toolsFor($w->admin)->run('historique_utilisateur', ['nom' => 'Inconnu'])['trouve'])->toBeFalse();
 });
