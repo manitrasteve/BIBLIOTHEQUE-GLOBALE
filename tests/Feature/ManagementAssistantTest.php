@@ -389,3 +389,15 @@ test('« les actions d’aujourd’hui » lance le bilan complet, sauf pour une 
         ->and(Http::recorded()[1][0]->data())->toHaveKey('tools')
         ->and(Http::recorded()[2][0]->data())->toHaveKey('tools');
 });
+
+test('« quel est le document dans la corbeille ? » lit la corbeille directement, un seul appel à Gemini', function () {
+    $w = assistantSetup();
+    Document::first()->delete();
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::response(geminiText('Un document est dans la corbeille.'))]);
+
+    $result = assistant()->ask($w->admin, 'quel est le document dans le corbeille');
+
+    Http::assertSentCount(1);
+    expect($result['tools'][0])->toBe(['outil' => 'corbeille', 'criteres' => ['type_element' => 'document']])
+        ->and($result['data'][0]['resultat']['documents']['total'])->toBe(1);
+});

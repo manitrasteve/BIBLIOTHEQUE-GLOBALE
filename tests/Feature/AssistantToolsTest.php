@@ -260,7 +260,7 @@ test('les déclarations d\'outils : le bibliothécaire a désormais le même pé
     $adminNames = collect(toolsFor($w->admin)->declarations())->pluck('name')->all();
     $librarianDeclarations = collect(toolsFor($w->librarianA)->declarations());
 
-    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'statistiques_bibliotheque', 'rechercher_utilisateurs', 'utilisateurs_en_ligne', 'historique_utilisateur', 'aucune_donnee_necessaire', 'question_hors_domaine']);
+    expect($adminNames)->toBe(['compter_documents', 'repartition_documents', 'rechercher_documents', 'historique_document', 'rechercher_actions', 'rechercher_bibliotheques', 'lister_bibliothecaires', 'mon_historique', 'rechercher_activite_membres', 'resume_activite', 'statistiques_bibliotheque', 'rechercher_utilisateurs', 'utilisateurs_en_ligne', 'historique_utilisateur', 'corbeille', 'aucune_donnee_necessaire', 'question_hors_domaine']);
     expect(json_encode(toolsFor($w->admin)->declarations()))->toContain('"bibliotheque"')->toContain('permissions_modifiees');
     // Le bibliothécaire a désormais aussi le paramètre « bibliotheque » (compte global)...
     expect(json_encode($librarianDeclarations->all()))->toContain('"bibliotheque"')
@@ -480,4 +480,24 @@ test('le résumé contient la chronologie complète avec l’heure locale exacte
         ['heure' => '09:01', 'personne' => 'Jean Dupont', 'role' => 'bibliothecaire', 'action' => 'Connexion'],
         ['heure' => '09:06', 'personne' => 'Koto Etudiant', 'role' => 'etudiant', 'action' => "Consultation d'un document", 'element' => 'Algorithmique avancée'],
     ])->and($r['chronologie_tronquee'])->toBeFalse();
+});
+
+test('la corbeille liste les documents et comptes supprimés, avec qui les a supprimés', function () {
+    $w = toolsWorld();
+    ActivityLogService::log($w->admin->id, 'suppression_document', null, $w->algo);
+    $w->algo->delete();
+    $gone = User::factory()->create(['role' => 'etudiant', 'is_active' => true, 'name' => 'Koto Supprimé']);
+    $gone->delete();
+
+    $r = toolsFor($w->admin)->run('corbeille', []);
+
+    // « Supprimé » est déjà dans la corbeille depuis toolsWorld().
+    expect($r['trouve'])->toBeTrue()
+        ->and($r['documents']['total'])->toBe(2)
+        ->and(collect($r['documents']['liste'])->firstWhere('titre', 'Algorithmique avancée')['supprime_par'])->toBe('Admin Un')
+        ->and($r['comptes']['liste'][0]['nom'])->toBe('Koto Supprimé');
+
+    expect(toolsFor($w->admin)->run('corbeille', ['type_element' => 'document', 'nom' => 'Algo'])['documents']['total'])->toBe(1)
+        ->and(toolsFor($w->admin)->run('corbeille', ['type_element' => 'document']))->not->toHaveKey('comptes')
+        ->and(toolsFor($w->admin)->run('corbeille', ['nom' => 'introuvable'])['trouve'])->toBeFalse();
 });

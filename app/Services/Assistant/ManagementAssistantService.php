@@ -301,12 +301,21 @@ class ManagementAssistantService
      */
     private function directTool(AssistantScope $scope, string $question): ?array
     {
+        $q = mb_strtolower(\Illuminate\Support\Str::ascii($question));
+        $q = preg_replace('/[^a-z0-9 ]+/', ' ', $q);
+
+        // « Quel document est dans la corbeille ? » : contenu de la corbeille, administrateur comme bibliothécaire
+        // (l'outil vérifie la permission). Vider ou restaurer reste une demande d'action, laissée à Gemini.
+        if (preg_match('/\bcorbeilles?\b/', $q) && !preg_match('/\b(vider|vide|videz|restaurer|restaure|restaurez|definitivement)\b/', $q)) {
+            $documents = preg_match('/\b(documents?|livres?|ouvrages?|memoires?|theses?|rapports?)\b/', $q);
+            $accounts = preg_match('/\b(comptes?|utilisateurs?|membres?|etudiants?|enseignants?|chercheurs?)\b/', $q);
+
+            return ['corbeille', ($documents xor $accounts) ? ['type_element' => $documents ? 'document' : 'compte'] : []];
+        }
+
         if (!$scope->isAdmin()) {
             return null;
         }
-
-        $q = mb_strtolower(\Illuminate\Support\Str::ascii($question));
-        $q = preg_replace('/[^a-z0-9 ]+/', ' ', $q);
 
         $asksSummary = preg_match('/\b(resume|resumer|resumes|bilan|recap|recapitulatif|recapitule|synthese)\b|s est il passe|s est passe|toutes les actions|tout ce qui/', $q);
         $aboutActivity = preg_match('/\b(action|actions|activite|activites|passe|journee|aujourd|hui|hier|semaine|mois)\b/', $q);
@@ -409,6 +418,7 @@ class ManagementAssistantService
     {
         $how = match ($tool) {
             'resume_activite' => 'rédige le bilan selon la règle 14',
+            'corbeille' => 'réponds selon la règle 19',
             'utilisateurs_en_ligne' => 'réponds selon la règle 16',
             default => 'réponds uniquement à ce qui est demandé, en une ou deux phrases avec les chiffres exacts (règle 15)',
         };
@@ -518,6 +528,7 @@ TON DOMAINE (et RIEN d'autre) : le travail de bibliothécaire.
 - la gestion des livres et documents : combien, lesquels, statut (brouillon, programmé, publié, archivé), type, catégorie, auteur, date d'ajout ;
 - l'historique de chaque livre ou document : ajout, modification (avant/après), publication, programmation, archivage, suppression, restauration, dépôts d'enseignants — qui, quoi, quand ;
 - l'historique du travail de gestion : ses propres actions (mon_historique) et celles de l'équipe de gestion (rechercher_actions) ;
+- la corbeille : documents et comptes supprimés encore restaurables ;
 - les bibliothèques et les collègues bibliothécaires, seulement quand c'est utile à ce travail.
 Les mouvements des membres (qui a consulté ou lu un document, consultations, connexions, recherches, favoris, questions IA) relèvent de l'administrateur : appelle activite_membres_reservee (et non question_hors_domaine).
 TXT;
@@ -545,6 +556,7 @@ RÈGLES ABSOLUES
 9. « Combien de bibliothécaires » / « qui sont les bibliothécaires » : utilise lister_bibliothecaires et donne le nombre total PUIS le nom de CHAQUE bibliothécaire avec la date de création de son compte (JJ/MM/AAAA).
 10. « Mon historique », « mes actions », « qu'ai-je fait » (l'utilisateur parle de LUI-MÊME : je, mon, mes, moi) : utilise mon_historique (jamais rechercher_actions), avec periode « aujourdhui » pour aujourd'hui, « tout » sans précision de date, ou la date demandée convertie en AAAA-MM-JJ. Ne cite que les actions renvoyées, avec leur date et heure.{$extra}
 12. Pour répondre vite, demande en une seule fois (dans le même tour) tous les outils nécessaires.
+19. CORBEILLE (« qu'y a-t-il dans la corbeille », « quel document a été supprimé », « le livre X est-il dans la corbeille », comptes supprimés) : utilise corbeille. Donne le nombre puis, pour chaque élément, son titre ou nom, sa bibliothèque, la date et l'heure de suppression et qui l'a supprimé. Si la corbeille est vide, dis-le. Tu ne peux ni restaurer ni vider la corbeille : indique que cela se fait depuis la page Corbeille. rechercher_documents ne voit jamais les documents supprimés.
 13. « Avons-nous / est-ce qu'on a / existe-t-il / y a-t-il un livre (ou des livres) … ? » fait partie de ton domaine : vérifie TOUJOURS dans le fonds avec rechercher_documents (un thème ou un mot-clé → « sujet » ; un titre → « titre » ; un auteur → « auteur »), sans filtre de statut, et jamais de mémoire. Réponds par oui ou non selon le résultat, donne le nombre, les titres avec leur statut, et signale un document dont le fichier est absent du stockage (fichier_disponible = false). Si rien n'est trouvé, dis que la bibliothèque n'a pas ce livre dans ses données.{$summary}
 PROMPT;
     }

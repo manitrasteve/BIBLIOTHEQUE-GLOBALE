@@ -224,6 +224,16 @@ class AssistantTools
                 ] + $dates, 'required' => ['nom']],
             ]] : []),
             [
+                // Éléments supprimés (suppression réversible) : les autres outils les excluent, si bien que
+                // « quel document est dans la corbeille ? » restait sans réponse.
+                'name' => 'corbeille',
+                'description' => "Contenu de la CORBEILLE : documents et comptes utilisateurs supprimés mais encore restaurables, avec la date et l'heure de suppression et qui les a supprimés. À utiliser pour « qu'y a-t-il dans la corbeille », « quel document a été mis à la corbeille », « le livre X est-il dans la corbeille », « comptes supprimés ».",
+                'parameters' => ['type' => 'OBJECT', 'properties' => [
+                    'type_element' => $enum('Ne lister que les documents ou que les comptes.', ['document', 'compte']),
+                    'nom' => $string('Titre du document ou nom du compte (ou partie).'),
+                ]],
+            ],
+            [
                 'name' => 'aucune_donnee_necessaire',
                 'description' => 'À utiliser UNIQUEMENT pour une salutation, un remerciement ou une question sur ce que l\'assistant sait faire. Interdit dès que la question porte sur des documents, bibliothèques, actions ou utilisateurs.',
                 'parameters' => ['type' => 'OBJECT', 'properties' => ['motif' => $string('Pourquoi aucune donnée n\'est nécessaire.')]],
@@ -258,6 +268,7 @@ class AssistantTools
                 'rechercher_utilisateurs' => $this->rechercherUtilisateurs($args),
                 'utilisateurs_en_ligne' => $this->utilisateursEnLigne($args),
                 'historique_utilisateur' => $this->historiqueUtilisateur($args),
+                'corbeille' => $this->corbeille($args),
                 'aucune_donnee_necessaire' => $this->aucuneDonnee(),
                 'question_hors_domaine' => ['hors_domaine' => true, 'info' => "Question hors du domaine de l'assistant : aucune donnée consultée."],
                 'activite_membres_reservee' => ['hors_perimetre' => true, 'message' => "Les mouvements des membres sont réservés à l'administrateur."],
@@ -974,6 +985,83 @@ class AssistantTools
             'filtres' => $filters,
             'personnes' => $result->all(),
         ];
+    }
+
+    /**
+     * Corbeille : documents et comptes supprimés (restaurables). Mêmes droits que la page Corbeille :
+     * permission « voir_corbeille » et restriction de bibliothèque du compte connecté.
+     */
+    private function corbeille(array $args): array
+    {
+        $me = User::find($this->scope->userId);
+        if (!$me?->hasPermission('voir_corbeille')) {
+            return ['trouve' => false, 'hors_perimetre' => true, 'message' => "Vous n'avez pas la permission de consulter la corbeille."];
+        }
+
+        $kind = $this->choice($args, 'type_element', ['document', 'compte']);
+        $name = $this->text($args, 'nom');
+
+        // Qui a supprimé chaque élément : dernière entrée de suppression du journal.
+        $deletedBy = fn (string $class, string $action, $ids) => ActivityLog::query()
+            ->with(['user' => fn ($q) => $q->withTrashed()->select('id', 'name')])
+            ->where('action', $action)->where('subject_type', (new $class())->getMorphClass())->whereIn('subject_id', $ids)
+            ->orderBy('created_at')->orderBy('id')->get()
+            ->keyBy('subject_id')
+            ->map(fn (ActivityLog $l) => $l->user?->name);
+        $when = fn ($at) => ['supprime_le' => $this->local($at, 'd/m/Y'), 'heure' => $this->local($at, 'H:i')];
+
+        $result = ['trouve' => false, 'filtres' => array_filter(['type_element' => $kind, 'nom' => $name])];
+
+        if ($kind !== 'compte') {
+            $query = $me->restrictToManagedLibrary(Document::onlyTrashed())
+                ->when($name, fn ($q) => $q->where('title', 'like', Like::contains($name)));
+            $total = (clone $query)->count();
+            $documents = $query->with(['library:id,name', 'category:id,name'])->orderByDesc('deleted_at')->orderByDesc('id')->limit(self::LIMIT)->get();
+            $by = $deletedBy(Document::class, 'suppression_document', $documents->pluck('id'));
+
+            $result['documents'] = [
+                'total' => $total,
+                'affiches' => $documents->count(),
+                'liste' => $documents->map(fn (Document $d) => array_filter([
+                    'titre' => $d->title,
+                    'type' => $d->type,
+                    'categorie' => $d->category?->name,
+                    'bibliotheque' => $d->library?->name,
+                    'statut_avant_suppression' => $d->status,
+                    'supprime_par' => $by[$d->id] ?? null,
+                ] + $when($d->deleted_at)))->all(),
+            ];
+            $result['trouve'] = $total > 0;
+        }
+
+        if ($kind !== 'document') {
+            $query = $me->restrictToManagedLibrary(User::onlyTrashed())
+                ->when($name, fn ($q) => $q->where(fn ($q) => $q->where('name', 'like', Like::contains($name))->orWhere('email', 'like', Like::contains($name))));
+            $total = (clone $query)->count();
+            $accounts = $query->with('library:id,name')->orderByDesc('deleted_at')->orderByDesc('id')->limit(self::LIMIT)->get();
+            $by = $deletedBy(User::class, 'suppression_utilisateur', $accounts->pluck('id'));
+
+            $result['comptes'] = [
+                'total' => $total,
+                'affiches' => $accounts->count(),
+                'liste' => $accounts->map(fn (User $u) => array_filter([
+                    'nom' => $u->name,
+                    'role' => $u->role,
+                    'bibliotheque' => $u->library?->name,
+                    'supprime_par' => $by[$u->id] ?? null,
+                ] + $when($u->deleted_at)))->all(),
+            ];
+            $result['trouve'] = $result['trouve'] || $total > 0;
+        }
+
+        $result['total'] = ($result['documents']['total'] ?? 0) + ($result['comptes']['total'] ?? 0);
+        if (!$result['trouve']) {
+            $result['message'] = $name
+                ? "Aucun élément correspondant à « {$name} » dans la corbeille."
+                : 'La corbeille est vide' . ($kind ? ' pour ce type d\'élément' : '') . '.';
+        }
+
+        return $result;
     }
 
     /** Jetons d'API encore valides : non supprimés (une déconnexion les supprime) et non expirés. */
