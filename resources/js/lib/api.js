@@ -1069,7 +1069,7 @@ export const api = {
     },
 
     // ---------------------------------------------------------
-    // Assistant IA de gestion (administrateur)
+    // Assistant IA pour l'administration (administrateur)
     // ---------------------------------------------------------
 
     askAdminAssistant: (question, history = []) =>

@@ -20,7 +20,7 @@ export default function AdminAssistantPage() {
             <div className="mb-6">
                 <h2 className="flex items-center gap-2 font-display text-xl font-extrabold text-ink">
                     <Sparkles className="h-5 w-5 text-brass" strokeWidth={1.75} />
-                    Assistant IA de gestion
+                    Assistant IA pour l'administration
                 </h2>
                 <p className="mt-1 text-sm text-ink-soft">
                     Assistant de l'administration : toutes les actions, l'historique et les mouvements de la bibliothèque (documents, bibliothèques, comptes, activité des membres). Il ne répond pas aux questions hors de ce domaine. Les réponses proviennent des données réelles de la plateforme.
