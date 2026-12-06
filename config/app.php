@@ -67,9 +67,12 @@ return [
 
     'timezone' => 'UTC',
 
-    // Fuseau local (Madagascar) : dates affichées par le serveur (exports, e-mails, tickets, notifications)
+    // Fuseau local : dates affichées par le serveur (exports, e-mails, tickets, notifications, assistant IA)
     // et « aujourd'hui » des règles de validation (App\Support\LocalDate). Les dates restent stockées en UTC.
+    // Sans APP_DISPLAY_TIMEZONE, il suit le fuseau réglé sur le PC (App\Support\SystemTimezone, appliqué par
+    // AppServiceProvider) ; la valeur ci-dessous ne sert que si ce fuseau est introuvable.
     'display_timezone' => env('APP_DISPLAY_TIMEZONE', 'Indian/Antananarivo'),
+    'display_timezone_follows_system' => env('APP_DISPLAY_TIMEZONE') === null,
 
     /*
     |--------------------------------------------------------------------------

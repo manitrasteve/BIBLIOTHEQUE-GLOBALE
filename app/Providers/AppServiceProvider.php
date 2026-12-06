@@ -5,6 +5,8 @@ namespace App\Providers;
 use App\Support\DigestKicker;
 use App\Support\PublicationKicker;
 use App\Support\ReminderKicker;
+use App\Support\SystemTimezone;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -25,6 +27,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Heures affichées par le serveur : fuseau du PC, sauf APP_DISPLAY_TIMEZONE explicite. Détecté au plus
+        // toutes les 10 minutes (tzutil coûte quelques dizaines de ms). Les tests gardent un fuseau fixe.
+        if (config('app.display_timezone_follows_system') && !$this->app->runningUnitTests()) {
+            $zone = rescue(fn () => Cache::remember('app:system_timezone', 600, fn () => SystemTimezone::detect() ?? ''), '', false);
+            if ($zone !== '') {
+                config(['app.display_timezone' => $zone]);
+            }
+        }
+
         // Rappels « créez votre mot de passe » sans planificateur : déclenchés après une requête web (1 fois / heure).
         if (!$this->app->runningInConsole()) {
             $this->app->terminating(fn () => ReminderKicker::maybeRun());
